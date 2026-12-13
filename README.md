@@ -10,8 +10,13 @@ finishes if Stripe approves (a decline leaves the basket intact).
   `sk_live_…` in production). One plugin, per-merchant key — nothing hardcoded.
 - **Currency** (`currency`) — `auto` (default: the sale's currency, else the shop's) or a pinned code; a mismatch with the sale declines `currency_mismatch`.
 - **Card reader ID** (`stripe_reader_id`) — the Stripe Terminal reader this till drives (server-driven
-  readers: BBPOS WisePOS E, Stripe Reader S700). Set per till. Without it the
-  plugin makes an online charge instead (test keys only make sense there).
+  readers: BBPOS WisePOS E, Stripe Reader S700). Set per till (or chosen
+  per sale on the till). **Without a reader the payment is declined with
+  `no_reader_chosen` and nothing is charged** (v1.11.0): a shop that expects a
+  card tap never silently takes a fake payment.
+- **Test card without a reader** (`stripe_test_card_without_reader`, global, off by
+  default) — testing only. When on AND the key is `sk_test_`/`rk_test_`, a sale with
+  no reader is charged to Stripe's test card (see Test mode). A live key never uses it.
 
 Each field shows its name and a help line on the settings page (the setting key
 shows on hover). A wrong, revoked or expired secret key declines every payment
@@ -24,6 +29,7 @@ Grant it `net:api.stripe.com` (declared in the manifest).
 
 ## Test mode
 
+Only with `stripe_test_card_without_reader` on and a test key, and no reader chosen.
 Deterministic outcomes, like a demo terminal — no real money:
 - amount minor units ending in **13** → Stripe's decline test card → **declined**
 - anything else → Stripe's approve test card → **approved**
@@ -109,6 +115,19 @@ The plugin also answers the read-only hook `payment.stripe.readers`
 `ready`, `busy` (a reader action is in progress), `offline`, or `unknown`
 (any unclear answer, or a rejected key). A reader Stripe does not know is
 `offline` with `reader_unreachable`. Nothing is changed on the reader.
+
+### Find readers: op `list` (v1.11.0)
+
+The same hook `payment.stripe.readers` also answers `{"op":"list"}` (optional
+`"location_id":"tml_..."`): the account's Terminal readers, at most 16, as
+`{"readers":[{reader_id,label,device_type,status,location}]}` (GET
+`/v1/terminal/readers`; Stripe's serial number and IP are dropped). A failure
+answers `{"readers":[],"error":"<code>"}` with `invalid_secret_key`,
+`key_lacks_terminal_read`, `no_secret_key`, `invalid_location`, `network_error`
+or `stripe_error`. A restricted key needs **Terminal Readers: read**. Read-only,
+no new permission (`net:api.stripe.com` is already declared). The till can use it
+to offer or auto-register a reader (a test shop with a test key: its sandbox
+reader); the plugin never adds a reader itself.
 
 Refunds still go by the original charge (`transaction_ref`). A `reader_id` on
 `original_payments[]` is accepted and ignored: a removed or offline reader

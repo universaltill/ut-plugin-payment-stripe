@@ -119,6 +119,9 @@ func oneReaderState(api stripeAPI, ref string) readerState {
 // readersAnswer is the stdout JSON of the payment.stripe.readers hook. Only
 // op "state" is served; anything else answers an empty list.
 func readersAnswer(api stripeAPI, p eventPayload) []byte {
+	if p.Op == "list" {
+		return listAnswer(api, p.LocationID)
+	}
 	rows := []readerState{}
 	if p.Op == "state" {
 		rows = readerStates(api, p.Readers)

@@ -117,6 +117,7 @@ type eventPayload struct {
 	ReaderKind         string        `json:"reader_kind"` // display only
 	Op                 string        `json:"op"`          // payment.stripe.readers: "state"
 	Readers            []string      `json:"readers"`     // payment.stripe.readers: refs to check
+	LocationID         string        `json:"location_id"` // payment.stripe.readers op "list": optional tml_ filter
 	OriginalPayments   []origPayment `json:"original_payments"`
 	EventID            string        `json:"-"` // the event's own id, set by parseEvent
 }

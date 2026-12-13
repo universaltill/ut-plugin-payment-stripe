@@ -346,7 +346,7 @@ func main() {
 	if readerDecline != "" {
 		decline(amount, "", readerDecline)
 	}
-	if readerID != "" {
+	if route(readerID) == routeTerminal {
 		c := &terminalCharger{
 			api: hostStripe{sk: sk}, clk: realClock{}, kv: pluginKV,
 			sk: sk, currency: currency, readerID: readerID,
@@ -358,7 +358,13 @@ func main() {
 			decline(amount, currency, out.reason)
 		}
 	}
-	onlineCharge(sk, currency, amount)
+	// No reader id: decline no_reader_chosen, unless the explicit test-card
+	// setting is on with a test key (noreader.go).
+	if id, reason := chargeWithoutReader(hostStripe{sk: sk}, sk, setting("stripe_test_card_without_reader"), currency, amount); reason == "" {
+		approve(amount, currency, id)
+	} else {
+		decline(amount, currency, reason)
+	}
 }
 
 // readersHook answers payment.stripe.readers and exits 0. Without a secret key
@@ -376,7 +382,11 @@ func readersHook(p eventPayload) {
 				rows = append(rows, readerState{ReaderID: r, State: "unknown", Reason: "no_secret_key"})
 			}
 		}
-		out, _ = json.Marshal(map[string]any{"readers": rows})
+		resp := map[string]any{"readers": rows}
+		if p.Op == "list" {
+			resp["error"] = "no_secret_key"
+		}
+		out, _ = json.Marshal(resp)
 	} else {
 		out = readersAnswer(hostStripe{sk: sk}, p)
 	}
@@ -394,23 +404,4 @@ func refundCharge(sk string, p eventPayload) {
 		decline(p.Amount, "", reason)
 	}
 	approve(p.Amount, "", id)
-}
-
-// onlineCharge is the no-reader demo flow: charge a test payment method
-// server-side. Deterministic in test mode — an amount whose minor units end in
-// 13 declines.
-func onlineCharge(sk, currency string, amount int64) {
-	paymentMethod := "pm_card_visa"
-	if amount%100 == 13 {
-		paymentMethod = "pm_card_chargeDeclined"
-	}
-	form := fmt.Sprintf(
-		"amount=%d&currency=%s&payment_method=%s&confirm=true&automatic_payment_methods[enabled]=true&automatic_payment_methods[allow_redirects]=never",
-		amount, currency, paymentMethod)
-	body, status, ok := stripeCall("POST", "/v1/payment_intents", sk, form)
-	if id, reason := onlineDecision(status, ok, body); reason == "" {
-		approve(amount, currency, id)
-	} else {
-		decline(amount, currency, reason)
-	}
 }
