@@ -39,3 +39,7 @@ Sources: `temp/reviewer-stripeapp-2026-12-14.md`, `temp/tester-stripeapp-2026-12
 - Also: `simreader_live_test.go` used an unkeyed `terminalCharger` literal that stopped compiling under `-tags stripelive` after `hostMode` was added; now keyed.
 - Not done: P3 (test-card check by `host_mode`), P4 (release hygiene: re-sign at release, release notes name the no-reader change). Version stays 1.11.0 (same unreleased change).
 - Not run against real Stripe.
+
+## Addendum: release failure fixed 2026-12-14 (1.11.1)
+
+The marketplace refused 1.11.0 (HTTP 422 manifest_invalid): the `bool` setting `stripe_test_card_without_reader` had the string default "false"; the server validator needs a JSON boolean. Fixed (`default_value: false`), version 1.11.1; v1.11.0 was tagged but never published. Pre-flight: manifest-only change plus the version pin in `TestTapManifest`; `scripts/validate.sh` and `go test` pass.
