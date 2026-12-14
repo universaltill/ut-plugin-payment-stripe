@@ -143,7 +143,7 @@ func (c *terminalCharger) run() outcome {
 		return refused("network_error")
 	}
 	if status == 401 {
-		return refused(declineInvalidKey)
+		return refused(hostKeyReason(declineInvalidKey, c.hostMode))
 	}
 	var pi struct {
 		ID    string      `json:"id"`
@@ -345,7 +345,7 @@ func (c *terminalCharger) checkReaderMode() string {
 	case !ok:
 		return "network_error"
 	case status == 401:
-		return declineInvalidKey
+		return hostKeyReason(declineInvalidKey, c.hostMode)
 	case status == 404:
 		return "reader_unreachable"
 	case status != 200:

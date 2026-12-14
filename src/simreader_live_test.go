@@ -190,7 +190,7 @@ func registerSimS700(t *testing.T, api *liveStripe, loc, runID string) string {
 }
 
 func liveCharger(api stripeAPI, kv kvStore, key, cur, reader, req string, amount int64) *terminalCharger {
-	return &terminalCharger{api, wallClock{}, kv, key, cur, reader, req, amount, time.Now()}
+	return &terminalCharger{api: api, clk: wallClock{}, kv: kv, sk: key, currency: cur, readerID: reader, requestID: req, amount: amount, start: time.Now()}
 }
 
 func piStatus(t *testing.T, api *liveStripe, pi string) string {

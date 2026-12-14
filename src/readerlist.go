@@ -108,7 +108,7 @@ func locationOf(raw json.RawMessage) string {
 func listAnswer(api stripeAPI, locationID, hostMode string) []byte {
 	rows, reason := listReadersMode(api, locationID, hostMode)
 	if reason != "" {
-		b, _ := json.Marshal(map[string]any{"readers": []listedReader{}, "error": reason})
+		b, _ := json.Marshal(map[string]any{"readers": []listedReader{}, "error": hostKeyReason(reason, hostMode)})
 		return b
 	}
 	b, _ := json.Marshal(map[string]any{"readers": rows})

@@ -123,7 +123,11 @@ type eventPayload struct {
 	// stored, logged or echoed. HostMode is "test" or "live".
 	HostCredential string `json:"host_credential"`
 	HostMode       string `json:"host_mode"`
-	EventID        string `json:"-"` // the event's own id, set by parseEvent
+	// HostCredentialRequired: the shop's credential is the Stripe App, so a
+	// call without a host credential must be refused, never served with the
+	// stored (pasted) key (ADR-0260 s3/s6; review 2026-12-14 P1).
+	HostCredentialRequired bool   `json:"host_credential_required"`
+	EventID                string `json:"-"` // the event's own id, set by parseEvent
 }
 
 type event struct {

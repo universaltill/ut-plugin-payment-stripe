@@ -29,3 +29,13 @@ Dev self-record; independent Tester/Reviewer still to run.
   (bad inputs, mismatch with zero payment calls, match proceeds, token never in answers/logs).
 - Open: payload field names `host_credential`/`host_mode` are the plugin's choice (ADR-0260 text not available on this machine; the till card must match them).
   Not run against real Stripe; app-token behaviour with Terminal unverified. `state` op does not check mode (read-only). Simulated-card helper still `sk_test_` only.
+
+## Addendum: Reviewer (Fable) and Tester findings, fixed 2026-12-14 (P1, P2)
+
+Sources: `temp/reviewer-stripeapp-2026-12-14.md`, `temp/tester-stripeapp-2026-12-14.md`. Tests written first (build failure, then red).
+
+- **P1 no silent fallback:** new payload field `host_credential_required`. `resolveKey` with the field set and no host credential returns `invalid_host_credential`, never the stored `stripe_secret_key`; the readers hook answers the same with no Stripe call. An own-key shop (field absent) keeps the setting. Tests: `TestResolveKeyRefusesStoredKeyWhenHostCredentialRequired`, `TestReadersAnswerRequiredWithoutTokenIgnoresStoredKey`.
+- **P2 401 with a host token:** `hostKeyReason` maps `invalid_secret_key` to `invalid_host_credential` when the call used a host credential (list, state, authorize incl. mode check, refund, no-reader charge); a setting key still answers `invalid_secret_key`. Decline codes are otherwise unchanged. The till drops the dead token on this code. Tests: `TestHostKeyReasonMapsOnlyForHostCredential`, `TestListAnd401WithHostCredentialAnswersInvalidHostCredential`, `TestTerminal401WithHostCredentialIsInvalidHostCredential`.
+- Also: `simreader_live_test.go` used an unkeyed `terminalCharger` literal that stopped compiling under `-tags stripelive` after `hostMode` was added; now keyed.
+- Not done: P3 (test-card check by `host_mode`), P4 (release hygiene: re-sign at release, release notes name the no-reader change). Version stays 1.11.0 (same unreleased change).
+- Not run against real Stripe.

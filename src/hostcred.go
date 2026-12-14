@@ -42,6 +42,9 @@ func validHostCredential(s string) bool {
 // the setting key, which could be for another mode.
 func resolveKey(p eventPayload, settingKey string) (sk, mode, reason string) {
 	if p.HostCredential == "" {
+		if p.HostCredentialRequired {
+			return "", "", declineInvalidHostCredential
+		}
 		return strings.TrimSpace(settingKey), "", ""
 	}
 	if !validHostCredential(p.HostCredential) || (p.HostMode != "test" && p.HostMode != "live") {
@@ -54,4 +57,15 @@ func resolveKey(p eventPayload, settingKey string) (sk, mode, reason string) {
 // host mode, nothing to compare.
 func modeMatches(mode string, livemode bool) bool {
 	return mode == "" || (mode == "live") == livemode
+}
+
+// hostKeyReason words Stripe's 401 for the credential that was used: a host
+// token Stripe refused is invalid_host_credential, so the till drops the dead
+// token and pulls a new one; a setting key keeps invalid_secret_key. Other
+// reasons pass through. hostMode != "" means the call used a host credential.
+func hostKeyReason(reason, hostMode string) string {
+	if reason == declineInvalidKey && hostMode != "" {
+		return declineInvalidHostCredential
+	}
+	return reason
 }

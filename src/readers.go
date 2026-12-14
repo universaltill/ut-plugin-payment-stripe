@@ -158,6 +158,9 @@ func readersAnswerMode(api stripeAPI, p eventPayload, hostMode string) []byte {
 	rows := []readerState{}
 	if p.Op == "state" {
 		rows = readerStates(api, p.Readers)
+		for i := range rows {
+			rows[i].Reason = hostKeyReason(rows[i].Reason, hostMode)
+		}
 	}
 	b, _ := json.Marshal(map[string]any{"readers": rows})
 	return b

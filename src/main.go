@@ -332,7 +332,7 @@ func main() {
 	// original charge. Exit 0 only when Stripe accepts the refund. Refunds
 	// carry no currency of their own, so no currency check here.
 	if strings.HasSuffix(ev.Type, ".refund") {
-		refundCharge(sk, ev.Payload)
+		refundCharge(sk, hostMode, ev.Payload)
 	}
 
 	// Currency (ut-docs#6604): saved choice ("auto" = the sale's, else the
@@ -367,7 +367,7 @@ func main() {
 	if id, reason := chargeWithoutReader(hostStripe{sk: sk}, sk, setting("stripe_test_card_without_reader"), currency, amount); reason == "" {
 		approve(amount, currency, id)
 	} else {
-		decline(amount, currency, reason)
+		decline(amount, currency, hostKeyReason(reason, hostMode))
 	}
 }
 
@@ -383,10 +383,10 @@ func readersHook(p eventPayload) {
 // core's original_payments, the link bucket or the legacy key (refund.go).
 // Without a reference it declines: refunding an unknown charge is impossible
 // and guessing one would refund the wrong customer.
-func refundCharge(sk string, p eventPayload) {
+func refundCharge(sk, hostMode string, p eventPayload) {
 	id, reason := refundSale(hostStripe{sk: sk}, pluginKV, pluginLinks, p)
 	if reason != "" {
-		decline(p.Amount, "", reason)
+		decline(p.Amount, "", hostKeyReason(reason, hostMode))
 	}
 	approve(p.Amount, "", id)
 }
