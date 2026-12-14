@@ -129,6 +129,30 @@ no new permission (`net:api.stripe.com` is already declared). The till can use i
 to offer or auto-register a reader (a test shop with a test key: its sandbox
 reader); the plugin never adds a reader itself.
 
+#### Host-supplied credential and mode (ADR-0260, v1.11.0)
+
+When the shop connected through the Stripe App (OAuth install), the till's
+broker passes a short-lived **access token** with one call: payload
+`host_credential` plus `host_mode` (`"test"` or `"live"`), on `list`, `state`
+and `authorize` (the process-payment-intent path). Rules:
+
+- The token is used for that call only: never stored, never logged, never
+  echoed in any answer. It wins over `stripe_secret_key` and needs a valid
+  `host_mode`; an unusable one (spaces or control characters, over 512 chars,
+  no mode) answers `invalid_host_credential`, with **no** fallback to the
+  setting key (that could be for another mode).
+- The `sk_`/`rk_` prefix is not required for it (a token has none). The
+  test-card setting still needs an `sk_test_`/`rk_test_` setting key.
+- `list` rows carry `livemode`. A reader whose `livemode` differs from
+  `host_mode` (or has none) refuses the whole answer with
+  `{"readers":[],"error":"reader_mode_mismatch"}`.
+- Authorize first reads the reader (GET, no payment) and declines
+  `reader_mode_mismatch` before creating any PaymentIntent.
+- The list stays bounded (at most 16 rows; serial number and IP dropped).
+
+Not verified against real Stripe: the token format, Terminal server-driven
+calls with an app token, and sandbox install (ADR-0260 open items).
+
 Refunds still go by the original charge (`transaction_ref`). A `reader_id` on
 `original_payments[]` is accepted and ignored: a removed or offline reader
 never blocks a refund. Amounts stay integer minor units; reader ids are logged

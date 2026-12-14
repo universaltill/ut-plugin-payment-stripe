@@ -119,7 +119,11 @@ type eventPayload struct {
 	Readers            []string      `json:"readers"`     // payment.stripe.readers: refs to check
 	LocationID         string        `json:"location_id"` // payment.stripe.readers op "list": optional tml_ filter
 	OriginalPayments   []origPayment `json:"original_payments"`
-	EventID            string        `json:"-"` // the event's own id, set by parseEvent
+	// Host-supplied short-lived credential for THIS call only (ADR-0260): never
+	// stored, logged or echoed. HostMode is "test" or "live".
+	HostCredential string `json:"host_credential"`
+	HostMode       string `json:"host_mode"`
+	EventID        string `json:"-"` // the event's own id, set by parseEvent
 }
 
 type event struct {

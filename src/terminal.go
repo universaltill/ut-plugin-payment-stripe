@@ -66,6 +66,7 @@ type terminalCharger struct {
 	sk        string
 	currency  string
 	readerID  string
+	hostMode  string // "test"/"live" when the credential is host-supplied (ADR-0260): the reader must match
 	requestID string // the till's authorize event id; "" on an older till
 	amount    int64
 	start     time.Time
@@ -100,6 +101,13 @@ type stripeError struct {
 func (e stripeError) present() bool { return e.Code != "" || e.Type != "" || e.Message != "" }
 
 func (c *terminalCharger) run() outcome {
+	// -1. Host mode guard (ADR-0260 s5): a read-only GET of the reader; a
+	// livemode that differs from the host mode refuses BEFORE any payment call.
+	if c.hostMode != "" {
+		if reason := c.checkReaderMode(); reason != "" {
+			return refused(reason)
+		}
+	}
 	// 0. A retry of the same tender: settle the earlier PaymentIntent
 	// first. A late tap that went through is this sale's payment.
 	rec, found := findAttempt(c.kv, c.requestID)
@@ -325,6 +333,29 @@ func firstNonEmpty(vals ...string) string {
 		if v != "" {
 			return v
 		}
+	}
+	return ""
+}
+
+// checkReaderMode returns "" when the reader's livemode equals the host mode,
+// else reader_mode_mismatch (also when livemode is missing: not provable).
+func (c *terminalCharger) checkReaderMode() string {
+	body, status, ok := c.api.call("GET", "/v1/terminal/readers/"+url.PathEscape(c.readerID), "", "")
+	switch {
+	case !ok:
+		return "network_error"
+	case status == 401:
+		return declineInvalidKey
+	case status == 404:
+		return "reader_unreachable"
+	case status != 200:
+		return "reader_error"
+	}
+	var r struct {
+		Livemode *bool `json:"livemode"`
+	}
+	if json.Unmarshal(body, &r) != nil || r.Livemode == nil || !modeMatches(c.hostMode, *r.Livemode) {
+		return declineReaderModeMismatch
 	}
 	return ""
 }

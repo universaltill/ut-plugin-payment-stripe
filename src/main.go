@@ -319,7 +319,11 @@ func main() {
 		readersHook(ev.Payload)
 	}
 
-	sk := strings.TrimSpace(setting("stripe_secret_key"))
+	// Credential: host-supplied (ADR-0260, this call only) or the setting.
+	sk, hostMode, credReason := resolveKey(ev.Payload, setting("stripe_secret_key"))
+	if credReason != "" {
+		decline(amount, "", credReason)
+	}
 	if sk == "" {
 		decline(amount, "", "no_secret_key")
 	}
@@ -349,7 +353,7 @@ func main() {
 	if route(readerID) == routeTerminal {
 		c := &terminalCharger{
 			api: hostStripe{sk: sk}, clk: realClock{}, kv: pluginKV,
-			sk: sk, currency: currency, readerID: readerID,
+			sk: sk, currency: currency, readerID: readerID, hostMode: hostMode,
 			requestID: ev.ID, amount: amount, start: start,
 		}
 		if out := c.run(); out.approved {
@@ -370,26 +374,7 @@ func main() {
 // readersHook answers payment.stripe.readers and exits 0. Without a secret key
 // every reader is "unknown" (invalid_secret_key reason).
 func readersHook(p eventPayload) {
-	sk := strings.TrimSpace(setting("stripe_secret_key"))
-	var out []byte
-	if sk == "" {
-		rows := []readerState{}
-		if p.Op == "state" {
-			for i, r := range p.Readers {
-				if i >= maxStateReaders {
-					break
-				}
-				rows = append(rows, readerState{ReaderID: r, State: "unknown", Reason: "no_secret_key"})
-			}
-		}
-		resp := map[string]any{"readers": rows}
-		if p.Op == "list" {
-			resp["error"] = "no_secret_key"
-		}
-		out, _ = json.Marshal(resp)
-	} else {
-		out = readersAnswer(hostStripe{sk: sk}, p)
-	}
+	out := readersAnswerFor(p, setting("stripe_secret_key"), func(sk string) stripeAPI { return hostStripe{sk: sk} })
 	_, _ = os.Stdout.Write(append(out, '\n'))
 	os.Exit(approved)
 }

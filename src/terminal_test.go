@@ -51,6 +51,8 @@ type fakeStripe struct {
 	declineAt        time.Duration // 0 = never; the card is declined on the reader at this time
 	declineCode      string        // last_payment_error.decline_code, default insufficient_funds
 	badKey           bool          // Stripe answers 401 to every call (wrong or revoked secret key)
+	readerLivemode   string        // "true"/"false": GET reader carries livemode (ADR-0260); "" omits it
+	paymentCalls     int           // POST payment_intents + process_payment_intent
 	softDecline      bool          // the reader keeps the action in progress (chip-and-PIN prompt) after the decline
 }
 
@@ -118,6 +120,13 @@ func (f *fakeStripe) call(method, path, form, idemKey string) ([]byte, int, bool
 		b, _ := json.Marshal(m)
 		return b
 	}
+	if method == "POST" && (path == "/v1/payment_intents" || strings.HasSuffix(path, "/process_payment_intent")) {
+		f.paymentCalls++
+	}
+	lm := ""
+	if f.readerLivemode != "" {
+		lm = `"livemode":` + f.readerLivemode + `,`
+	}
 	switch {
 	case method == "POST" && path == "/v1/payment_intents":
 		if idemKey != "" {
@@ -175,10 +184,10 @@ func (f *fakeStripe) call(method, path, form, idemKey string) ([]byte, int, bool
 				if f.softDecline {
 					st = "in_progress"
 				}
-				return []byte(`{"id":"tmr_1","action":{"status":"` + st + `"}}`), 200, true
+				return []byte(`{"id":"tmr_1",` + lm + `"action":{"status":"` + st + `"}}`), 200, true
 			}
 		}
-		return []byte(`{"id":"tmr_1","action":{"status":"in_progress"}}`), 200, true
+		return []byte(`{"id":"tmr_1",` + lm + `"action":{"status":"in_progress"}}`), 200, true
 	case method == "GET" && strings.HasPrefix(path, "/v1/payment_intents/"):
 		return piBody(strings.TrimPrefix(path, "/v1/payment_intents/")), 200, true
 	}

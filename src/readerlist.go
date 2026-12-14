@@ -29,12 +29,21 @@ type listedReader struct {
 	DeviceType string `json:"device_type"`
 	Status     string `json:"status"` // online | offline (Stripe's words)
 	Location   string `json:"location,omitempty"`
+	Livemode   bool   `json:"livemode"` // lets the till check the reader against its mode (ADR-0260)
 }
 
 // listReaders returns the readers (at most 16, malformed ids skipped), or a
 // reason: invalid_location, invalid_secret_key, key_lacks_terminal_read,
 // network_error, stripe_error.
 func listReaders(api stripeAPI, locationID string) ([]listedReader, string) {
+	return listReadersMode(api, locationID, "")
+}
+
+// listReadersMode is listReaders plus the host mode guard (ADR-0260 s5): when
+// hostMode is "test"/"live", a reader whose livemode differs (or is missing,
+// so it cannot be proven to match) refuses the whole answer with
+// reader_mode_mismatch; nothing is returned.
+func listReadersMode(api stripeAPI, locationID, hostMode string) ([]listedReader, string) {
 	path := "/v1/terminal/readers?limit=" + url.QueryEscape("16")
 	if locationID != "" {
 		if !locationIDRe.MatchString(locationID) {
@@ -61,6 +70,7 @@ func listReaders(api stripeAPI, locationID string) ([]listedReader, string) {
 			DeviceType string          `json:"device_type"`
 			Status     string          `json:"status"`
 			Location   json.RawMessage `json:"location"`
+			Livemode   *bool           `json:"livemode"`
 		} `json:"data"`
 	}
 	if json.Unmarshal(body, &resp) != nil {
@@ -74,7 +84,10 @@ func listReaders(api stripeAPI, locationID string) ([]listedReader, string) {
 		if !validReaderID(r.ID) {
 			continue
 		}
-		rows = append(rows, listedReader{ID: r.ID, Label: r.Label, DeviceType: r.DeviceType, Status: r.Status, Location: locationOf(r.Location)})
+		if hostMode != "" && (r.Livemode == nil || !modeMatches(hostMode, *r.Livemode)) {
+			return nil, declineReaderModeMismatch
+		}
+		rows = append(rows, listedReader{ID: r.ID, Label: r.Label, DeviceType: r.DeviceType, Status: r.Status, Location: locationOf(r.Location), Livemode: r.Livemode != nil && *r.Livemode})
 	}
 	return rows, ""
 }
@@ -92,8 +105,8 @@ func locationOf(raw json.RawMessage) string {
 	return o.ID
 }
 
-func listAnswer(api stripeAPI, locationID string) []byte {
-	rows, reason := listReaders(api, locationID)
+func listAnswer(api stripeAPI, locationID, hostMode string) []byte {
+	rows, reason := listReadersMode(api, locationID, hostMode)
 	if reason != "" {
 		b, _ := json.Marshal(map[string]any{"readers": []listedReader{}, "error": reason})
 		return b

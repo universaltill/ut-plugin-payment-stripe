@@ -1,6 +1,6 @@
 {
   "payment_stripe.secret_key.label": "Secret key",
-  "payment_stripe.secret_key.help": "Your Stripe secret key. sk_test_ is test mode, sk_live_ charges real cards. Kept hidden.",
+  "payment_stripe.secret_key.help": "Your Stripe secret key. sk_test_ is test mode, sk_live_ charges real cards. Kept hidden. Not needed when the shop connected through the Stripe App.",
   "payment_stripe.currency.label": "Currency",
   "payment_stripe.currency.help": "Automatic charges in your shop's currency. A choice that does not match the sale's currency is declined, never charged.",
   "payment_stripe.reader_id.label": "Card reader ID",
