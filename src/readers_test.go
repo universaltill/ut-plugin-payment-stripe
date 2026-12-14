@@ -138,17 +138,19 @@ func TestReaderStatesMapping(t *testing.T) {
 		"tmr_noact":   rep(200, `{"id":"tmr_noact","status":"online"}`),
 		"tmr_busy":    rep(200, `{"id":"tmr_busy","status":"online","action":{"status":"in_progress"}}`),
 		"tmr_off":     rep(200, `{"id":"tmr_off","status":"offline","action":null}`),
+		"tmr_done":    rep(200, `{"id":"tmr_done","status":"online","action":{"status":"succeeded","type":"process_payment_intent"}}`),
+		"tmr_failed":  rep(200, `{"id":"tmr_failed","status":"online","action":{"status":"failed"}}`),
 		"tmr_http500": rep(500, `{"error":{"message":"sk_live_secret"}}`),
 		"tmr_weird":   rep(200, `{"status":"sleeping"}`),
 		"tmr_json":    rep(200, `not json`),
 		"tmr_net":     {0, "", false},
 		"tmr_401":     rep(401, invalidKeyBody),
 	}}
-	refs := []string{"tmr_ready", "tmr_noact", "tmr_busy", "tmr_off", "tmr_gone", "tmr_http500", "tmr_weird", "tmr_json", "tmr_net", "tmr_401"}
+	refs := []string{"tmr_ready", "tmr_noact", "tmr_busy", "tmr_off", "tmr_done", "tmr_failed", "tmr_gone", "tmr_http500", "tmr_weird", "tmr_json", "tmr_net", "tmr_401"}
 	got := readerStates(f, refs)
 	want := map[string][2]string{
 		"tmr_ready": {"ready", ""}, "tmr_noact": {"ready", ""}, "tmr_busy": {"busy", ""},
-		"tmr_off": {"offline", ""}, "tmr_gone": {"offline", "reader_unreachable"},
+		"tmr_off": {"offline", ""}, "tmr_done": {"ready", ""}, "tmr_failed": {"ready", ""}, "tmr_gone": {"offline", "reader_unreachable"},
 		"tmr_http500": {"unknown", ""}, "tmr_weird": {"unknown", ""}, "tmr_json": {"unknown", ""},
 		"tmr_net": {"unknown", ""}, "tmr_401": {"unknown", "invalid_secret_key"},
 	}
@@ -238,6 +240,33 @@ func TestReaderStateLogsMaskedOnly(t *testing.T) {
 	for _, l := range *logs {
 		if strings.Contains(l, "SECRETREADER") || strings.Contains(l, "sk_test") {
 			t.Fatalf("log leaks: %q", l)
+		}
+	}
+}
+
+func TestReadersClearCancelsActionOnValidRefsOnly(t *testing.T) {
+	f := &readerFake{reply: map[string]struct {
+		status int
+		body   string
+		ok     bool
+	}{"tmr_a": rep(200, `{"status":"online","action":null}`)}}
+	out := readersAnswerMode(f, eventPayload{Op: "clear", Readers: []string{"tmr_a", "../evil"}}, "")
+	var got struct {
+		Readers []readerState `json:"readers"`
+	}
+	if err := json.Unmarshal(out, &got); err != nil || len(got.Readers) != 2 {
+		t.Fatalf("answer %s err %v", out, err)
+	}
+	if got.Readers[0].State != "ready" || got.Readers[1].State != "unknown" {
+		t.Errorf("states %+v", got.Readers)
+	}
+	want := "POST /v1/terminal/readers/tmr_a/cancel_action"
+	if len(f.calls) == 0 || f.calls[0] != want {
+		t.Errorf("calls %v, want first %q", f.calls, want)
+	}
+	for _, c := range f.calls {
+		if strings.Contains(c, "evil") {
+			t.Errorf("invalid ref reached Stripe: %s", c)
 		}
 	}
 }
