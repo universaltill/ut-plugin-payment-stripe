@@ -96,13 +96,20 @@ func oneReaderState(api stripeAPI, ref string) readerState {
 		return rs
 	}
 	var r struct {
-		Status string          `json:"status"`
-		Action json.RawMessage `json:"action"`
+		Status string `json:"status"`
+		Action *struct {
+			Status string `json:"status"`
+		} `json:"action"`
 	}
 	if json.Unmarshal(body, &r) != nil {
 		return rs
 	}
-	hasAction := len(r.Action) > 0 && string(r.Action) != "null"
+	// Stripe keeps the LAST action on the reader object after it finished
+	// (status succeeded / failed) until the next action replaces it. Only an
+	// in_progress action is a payment still on the reader: a finished one made
+	// every reader "busy" after its first payment. An action with no readable
+	// status is treated as in progress (fail safe: the cashier may still pick).
+	hasAction := r.Action != nil && (r.Action.Status == "" || r.Action.Status == "in_progress")
 	switch r.Status {
 	case "offline":
 		rs.State = "offline"
@@ -156,6 +163,21 @@ func readersAnswerMode(api stripeAPI, p eventPayload, hostMode string) []byte {
 		return listAnswer(api, p.LocationID, hostMode)
 	}
 	rows := []readerState{}
+	if p.Op == "clear" {
+		// A cashier's explicit "Reader busy - Clear": stop whatever action the
+		// reader shows (stale, e.g. left by a till that crashed mid-payment).
+		// Only valid reader ids are sent; the answer is the fresh state.
+		refs := p.Readers
+		if len(refs) > maxStateReaders {
+			refs = refs[:maxStateReaders]
+		}
+		for _, ref := range refs {
+			if validReaderID(ref) {
+				api.call("POST", "/v1/terminal/readers/"+url.PathEscape(ref)+"/cancel_action", "", "")
+			}
+		}
+		rows = readerStates(api, refs)
+	}
 	if p.Op == "state" {
 		rows = readerStates(api, p.Readers)
 		for i := range rows {
