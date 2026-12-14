@@ -319,7 +319,11 @@ func main() {
 		readersHook(ev.Payload)
 	}
 
-	sk := strings.TrimSpace(setting("stripe_secret_key"))
+	// Credential: host-supplied (ADR-0260, this call only) or the setting.
+	sk, hostMode, credReason := resolveKey(ev.Payload, setting("stripe_secret_key"))
+	if credReason != "" {
+		decline(amount, "", credReason)
+	}
 	if sk == "" {
 		decline(amount, "", "no_secret_key")
 	}
@@ -328,7 +332,7 @@ func main() {
 	// original charge. Exit 0 only when Stripe accepts the refund. Refunds
 	// carry no currency of their own, so no currency check here.
 	if strings.HasSuffix(ev.Type, ".refund") {
-		refundCharge(sk, ev.Payload)
+		refundCharge(sk, hostMode, ev.Payload)
 	}
 
 	// Currency (ut-docs#6604): saved choice ("auto" = the sale's, else the
@@ -346,10 +350,10 @@ func main() {
 	if readerDecline != "" {
 		decline(amount, "", readerDecline)
 	}
-	if readerID != "" {
+	if route(readerID) == routeTerminal {
 		c := &terminalCharger{
 			api: hostStripe{sk: sk}, clk: realClock{}, kv: pluginKV,
-			sk: sk, currency: currency, readerID: readerID,
+			sk: sk, currency: currency, readerID: readerID, hostMode: hostMode,
 			requestID: ev.ID, amount: amount, start: start,
 		}
 		if out := c.run(); out.approved {
@@ -358,28 +362,19 @@ func main() {
 			decline(amount, currency, out.reason)
 		}
 	}
-	onlineCharge(sk, currency, amount)
+	// No reader id: decline no_reader_chosen, unless the explicit test-card
+	// setting is on with a test key (noreader.go).
+	if id, reason := chargeWithoutReader(hostStripe{sk: sk}, sk, setting("stripe_test_card_without_reader"), currency, amount); reason == "" {
+		approve(amount, currency, id)
+	} else {
+		decline(amount, currency, hostKeyReason(reason, hostMode))
+	}
 }
 
 // readersHook answers payment.stripe.readers and exits 0. Without a secret key
 // every reader is "unknown" (invalid_secret_key reason).
 func readersHook(p eventPayload) {
-	sk := strings.TrimSpace(setting("stripe_secret_key"))
-	var out []byte
-	if sk == "" {
-		rows := []readerState{}
-		if p.Op == "state" {
-			for i, r := range p.Readers {
-				if i >= maxStateReaders {
-					break
-				}
-				rows = append(rows, readerState{ReaderID: r, State: "unknown", Reason: "no_secret_key"})
-			}
-		}
-		out, _ = json.Marshal(map[string]any{"readers": rows})
-	} else {
-		out = readersAnswer(hostStripe{sk: sk}, p)
-	}
+	out := readersAnswerFor(p, setting("stripe_secret_key"), func(sk string) stripeAPI { return hostStripe{sk: sk} })
 	_, _ = os.Stdout.Write(append(out, '\n'))
 	os.Exit(approved)
 }
@@ -388,29 +383,10 @@ func readersHook(p eventPayload) {
 // core's original_payments, the link bucket or the legacy key (refund.go).
 // Without a reference it declines: refunding an unknown charge is impossible
 // and guessing one would refund the wrong customer.
-func refundCharge(sk string, p eventPayload) {
+func refundCharge(sk, hostMode string, p eventPayload) {
 	id, reason := refundSale(hostStripe{sk: sk}, pluginKV, pluginLinks, p)
 	if reason != "" {
-		decline(p.Amount, "", reason)
+		decline(p.Amount, "", hostKeyReason(reason, hostMode))
 	}
 	approve(p.Amount, "", id)
-}
-
-// onlineCharge is the no-reader demo flow: charge a test payment method
-// server-side. Deterministic in test mode — an amount whose minor units end in
-// 13 declines.
-func onlineCharge(sk, currency string, amount int64) {
-	paymentMethod := "pm_card_visa"
-	if amount%100 == 13 {
-		paymentMethod = "pm_card_chargeDeclined"
-	}
-	form := fmt.Sprintf(
-		"amount=%d&currency=%s&payment_method=%s&confirm=true&automatic_payment_methods[enabled]=true&automatic_payment_methods[allow_redirects]=never",
-		amount, currency, paymentMethod)
-	body, status, ok := stripeCall("POST", "/v1/payment_intents", sk, form)
-	if id, reason := onlineDecision(status, ok, body); reason == "" {
-		approve(amount, currency, id)
-	} else {
-		decline(amount, currency, reason)
-	}
 }

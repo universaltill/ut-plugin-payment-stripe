@@ -117,8 +117,17 @@ type eventPayload struct {
 	ReaderKind         string        `json:"reader_kind"` // display only
 	Op                 string        `json:"op"`          // payment.stripe.readers: "state"
 	Readers            []string      `json:"readers"`     // payment.stripe.readers: refs to check
+	LocationID         string        `json:"location_id"` // payment.stripe.readers op "list": optional tml_ filter
 	OriginalPayments   []origPayment `json:"original_payments"`
-	EventID            string        `json:"-"` // the event's own id, set by parseEvent
+	// Host-supplied short-lived credential for THIS call only (ADR-0260): never
+	// stored, logged or echoed. HostMode is "test" or "live".
+	HostCredential string `json:"host_credential"`
+	HostMode       string `json:"host_mode"`
+	// HostCredentialRequired: the shop's credential is the Stripe App, so a
+	// call without a host credential must be refused, never served with the
+	// stored (pasted) key (ADR-0260 s3/s6; review 2026-12-14 P1).
+	HostCredentialRequired bool   `json:"host_credential_required"`
+	EventID                string `json:"-"` // the event's own id, set by parseEvent
 }
 
 type event struct {

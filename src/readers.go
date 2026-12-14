@@ -119,9 +119,48 @@ func oneReaderState(api stripeAPI, ref string) readerState {
 // readersAnswer is the stdout JSON of the payment.stripe.readers hook. Only
 // op "state" is served; anything else answers an empty list.
 func readersAnswer(api stripeAPI, p eventPayload) []byte {
+	return readersAnswerMode(api, p, p.HostMode)
+}
+
+// readersAnswerFor resolves the credential (host-supplied or the setting) and
+// answers; mk builds the Stripe client for that key. An unusable credential
+// answers like a missing key: every reader unknown / list error, no call.
+func readersAnswerFor(p eventPayload, settingKey string, mk func(sk string) stripeAPI) []byte {
+	sk, mode, reason := resolveKey(p, settingKey)
+	if reason == "" && sk == "" {
+		reason = "no_secret_key"
+	}
+	if reason != "" {
+		rows := []readerState{}
+		if p.Op == "state" {
+			for i, r := range p.Readers {
+				if i >= maxStateReaders {
+					break
+				}
+				rows = append(rows, readerState{ReaderID: r, State: "unknown", Reason: reason})
+			}
+		}
+		resp := map[string]any{"readers": rows}
+		if p.Op == "list" {
+			resp["readers"] = []listedReader{}
+			resp["error"] = reason
+		}
+		b, _ := json.Marshal(resp)
+		return b
+	}
+	return readersAnswerMode(mk(sk), p, mode)
+}
+
+func readersAnswerMode(api stripeAPI, p eventPayload, hostMode string) []byte {
+	if p.Op == "list" {
+		return listAnswer(api, p.LocationID, hostMode)
+	}
 	rows := []readerState{}
 	if p.Op == "state" {
 		rows = readerStates(api, p.Readers)
+		for i := range rows {
+			rows[i].Reason = hostKeyReason(rows[i].Reason, hostMode)
+		}
 	}
 	b, _ := json.Marshal(map[string]any{"readers": rows})
 	return b

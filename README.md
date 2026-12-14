@@ -10,8 +10,13 @@ finishes if Stripe approves (a decline leaves the basket intact).
   `sk_live_…` in production). One plugin, per-merchant key — nothing hardcoded.
 - **Currency** (`currency`) — `auto` (default: the sale's currency, else the shop's) or a pinned code; a mismatch with the sale declines `currency_mismatch`.
 - **Card reader ID** (`stripe_reader_id`) — the Stripe Terminal reader this till drives (server-driven
-  readers: BBPOS WisePOS E, Stripe Reader S700). Set per till. Without it the
-  plugin makes an online charge instead (test keys only make sense there).
+  readers: BBPOS WisePOS E, Stripe Reader S700). Set per till (or chosen
+  per sale on the till). **Without a reader the payment is declined with
+  `no_reader_chosen` and nothing is charged** (v1.11.0): a shop that expects a
+  card tap never silently takes a fake payment.
+- **Test card without a reader** (`stripe_test_card_without_reader`, global, off by
+  default) — testing only. When on AND the key is `sk_test_`/`rk_test_`, a sale with
+  no reader is charged to Stripe's test card (see Test mode). A live key never uses it.
 
 Each field shows its name and a help line on the settings page (the setting key
 shows on hover). A wrong, revoked or expired secret key declines every payment
@@ -24,6 +29,7 @@ Grant it `net:api.stripe.com` (declared in the manifest).
 
 ## Test mode
 
+Only with `stripe_test_card_without_reader` on and a test key, and no reader chosen.
 Deterministic outcomes, like a demo terminal — no real money:
 - amount minor units ending in **13** → Stripe's decline test card → **declined**
 - anything else → Stripe's approve test card → **approved**
@@ -109,6 +115,43 @@ The plugin also answers the read-only hook `payment.stripe.readers`
 `ready`, `busy` (a reader action is in progress), `offline`, or `unknown`
 (any unclear answer, or a rejected key). A reader Stripe does not know is
 `offline` with `reader_unreachable`. Nothing is changed on the reader.
+
+### Find readers: op `list` (v1.11.0)
+
+The same hook `payment.stripe.readers` also answers `{"op":"list"}` (optional
+`"location_id":"tml_..."`): the account's Terminal readers, at most 16, as
+`{"readers":[{reader_id,label,device_type,status,location}]}` (GET
+`/v1/terminal/readers`; Stripe's serial number and IP are dropped). A failure
+answers `{"readers":[],"error":"<code>"}` with `invalid_secret_key`,
+`key_lacks_terminal_read`, `no_secret_key`, `invalid_location`, `network_error`
+or `stripe_error`. A restricted key needs **Terminal Readers: read**. Read-only,
+no new permission (`net:api.stripe.com` is already declared). The till can use it
+to offer or auto-register a reader (a test shop with a test key: its sandbox
+reader); the plugin never adds a reader itself.
+
+#### Host-supplied credential and mode (ADR-0260, v1.11.0)
+
+When the shop connected through the Stripe App (OAuth install), the till's
+broker passes a short-lived **access token** with one call: payload
+`host_credential` plus `host_mode` (`"test"` or `"live"`), on `list`, `state`
+and `authorize` (the process-payment-intent path). Rules:
+
+- The token is used for that call only: never stored, never logged, never
+  echoed in any answer. It wins over `stripe_secret_key` and needs a valid
+  `host_mode`; an unusable one (spaces or control characters, over 512 chars,
+  no mode) answers `invalid_host_credential`, with **no** fallback to the
+  setting key (that could be for another mode).
+- The `sk_`/`rk_` prefix is not required for it (a token has none). The
+  test-card setting still needs an `sk_test_`/`rk_test_` setting key.
+- `list` rows carry `livemode`. A reader whose `livemode` differs from
+  `host_mode` (or has none) refuses the whole answer with
+  `{"readers":[],"error":"reader_mode_mismatch"}`.
+- Authorize first reads the reader (GET, no payment) and declines
+  `reader_mode_mismatch` before creating any PaymentIntent.
+- The list stays bounded (at most 16 rows; serial number and IP dropped).
+
+Not verified against real Stripe: the token format, Terminal server-driven
+calls with an app token, and sandbox install (ADR-0260 open items).
 
 Refunds still go by the original charge (`transaction_ref`). A `reader_id` on
 `original_payments[]` is accepted and ignored: a removed or offline reader
