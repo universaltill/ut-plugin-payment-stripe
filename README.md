@@ -9,9 +9,8 @@ finishes if Stripe approves (a decline leaves the basket intact).
 - **Secret key** (`stripe_secret_key`) — your Stripe secret key (`sk_test_…` for testing,
   `sk_live_…` in production). One plugin, per-merchant key — nothing hardcoded.
 - **Currency** (`currency`) — `auto` (default: the sale's currency, else the shop's) or a pinned code; a mismatch with the sale declines `currency_mismatch`.
-- **Card reader ID** (`stripe_reader_id`) — the Stripe Terminal reader this till drives (server-driven
-  readers: BBPOS WisePOS E, Stripe Reader S700). Set per till (or chosen
-  per sale on the till). **Without a reader the payment is declined with
+- **Card reader ID** (`stripe_reader_id`) — no longer shown (v1.12.0, ut-docs#8253): add your Stripe reader on the till's Card readers page (Settings -> Payments -> Card readers, Universal Till 0.36.3 or later). The setting stays declared but hidden so a till set up earlier keeps its saved id (no Stripe till is affected by the old-till gap: this plugin already needed till 0.36.3 or later). It was the Stripe Terminal reader this till drives (server-driven
+  readers: BBPOS WisePOS E, Stripe Reader S700). It was set per till; the reader is now chosen per sale on the till. **Without a reader the payment is declined with
   `no_reader_chosen` and nothing is charged** (v1.11.0): a shop that expects a
   card tap never silently takes a fake payment.
 - **Test card without a reader** (`stripe_test_card_without_reader`, global, off by
@@ -46,8 +45,8 @@ authorize/approve/decline logic and settings are unchanged.
 
 ### Reader timeout (late taps)
 
-The till waits 30 seconds for a card payment. With a reader set
-(`stripe_reader_id`), the customer has about 18 seconds to tap; then the plugin
+The till waits 30 seconds for a card payment. With a reader
+(chosen on the till's Card readers page), the customer has about 18 seconds to tap; then the plugin
 cancels the reader prompt and the PaymentIntent. A cancelled PaymentIntent can't
 be charged, so a tap after that is refused. If the card was already being read,
 the plugin waits for the result and reports a payment that went through as paid.
@@ -103,8 +102,8 @@ account.
 
 A till with a reader registry names the Terminal reader for each card sale
 (`reader_id` in the authorize payload). The plugin uses it instead of
-`stripe_reader_id`; with no `reader_id` (an older till, or a single-reader
-till) it uses the setting exactly as before, so v1.x stays backward compatible.
+the hidden `stripe_reader_id`; with no `reader_id` (an older till, or a single-reader
+till) it uses the hidden setting exactly as before, so v1.x stays backward compatible.
 The id must look like `tmr_` plus 1 to 64 letters or digits. A payload id that
 does not is declined with `invalid_reader` before any Stripe call, and the
 setting is **not** used instead (that would charge a different physical
