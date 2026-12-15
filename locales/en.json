@@ -4,7 +4,7 @@
   "payment_stripe.currency.label": "Currency",
   "payment_stripe.currency.help": "Automatic charges in your shop's currency. A choice that does not match the sale's currency is declined, never charged.",
   "payment_stripe.reader_id.label": "Card reader ID",
-  "payment_stripe.reader_id.help": "The Stripe reader for this till. Choose a reader on the till. With no reader the payment is declined and nothing is charged.",
+  "payment_stripe.reader_id.help": "Kept only for tills set up before the Card readers page. Add readers under Settings -> Payments -> Card readers.",
   "payment_stripe.test_card.label": "Test card without a reader (testing only)",
   "payment_stripe.test_card.help": "Off by default. When on and the key is an sk_test_ key, a sale with no card reader is approved with Stripe's test card and no real card is involved. Never works with a live key.",
   "payment_stripe.decline.no_reader_chosen": "No card reader chosen. Choose a Stripe card reader, then try again. Nothing was charged.",

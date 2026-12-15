@@ -7,7 +7,9 @@
 // the till refuses the sale, basket intact).
 //
 // Two modes, chosen by settings:
-//   - TERMINAL (card-present) when `stripe_reader_id` is set: drives a Stripe
+//   - TERMINAL (card-present) when a reader id is available (the till's per-call `reader_id`, or the
+//     legacy hidden `stripe_reader_id` setting; readers are added on the till's
+//     Card readers page): drives a Stripe
 //     Terminal reader (real, e.g. Reader S700 or WisePOS E (server-driven), or a test simulated
 //     reader). Creates a card_present PaymentIntent, processes it on the reader,
 //     and (in test mode) presents a simulated card, then polls to the result —
@@ -17,7 +19,8 @@
 //     flow; amounts whose minor units end in 13 decline.
 //
 // Config (plugin settings): `stripe_secret_key` (sk_test_… / sk_live_…),
-// `currency` (ISO, default gbp), and optional `stripe_reader_id` (tmr_…).
+// `currency` (ISO, default gbp), and the legacy hidden `stripe_reader_id` (tmr_…; readers are added on the
+// till's Card readers page).
 package main
 
 import (
