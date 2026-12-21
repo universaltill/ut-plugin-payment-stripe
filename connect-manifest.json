@@ -1,0 +1,69 @@
+{
+  "_comment": "Connect Stripe (ADR-0260) manifest surface, held out of the release manifest while the feature is dark (src/darkgate.go). scripts/dev-bundle.sh merges it for a local debug till; the release that switches Connect Stripe on merges it into manifest.json.",
+  "min_pos_version": "0.43.0",
+  "permissions": [
+    "ui:page",
+    "ui:slot:payments.providers",
+    "secret:write"
+  ],
+  "entry_config": {
+    "stripe": {
+      "connect": {
+        "source_setting": "credential_source"
+      }
+    }
+  },
+  "entries": [
+    {
+      "type": "page",
+      "key": "setup",
+      "label": "payment_stripe.connect.title",
+      "route": "/plugin/com.universaltill.payment-stripe/setup",
+      "view": "com.universaltill.payment-stripe.setup",
+      "slot": "payments.providers"
+    }
+  ],
+  "settings": [
+    {
+      "key": "credential_source",
+      "default_value": "none",
+      "scope": "global",
+      "label": "payment_stripe.credential_source.label",
+      "help": "payment_stripe.credential_source.help",
+      "show_when": {
+        "key": "stripe_app_connect",
+        "in": [
+          "true"
+        ]
+      }
+    },
+    {
+      "key": "stripe_app_connect",
+      "default_value": false,
+      "scope": "global",
+      "type": "bool",
+      "label": "payment_stripe.app_connect.label",
+      "help": "payment_stripe.app_connect.help",
+      "show_when": {
+        "key": "stripe_test_card_without_reader",
+        "in": [
+          "never"
+        ]
+      }
+    }
+  ],
+  "hooks": [
+    {
+      "event": "ui.view.ask",
+      "action": "setup.view"
+    },
+    {
+      "event": "ui.action.ask",
+      "action": "setup.action"
+    }
+  ],
+  "link_hosts": [
+    "stripe.com",
+    "*.stripe.com"
+  ]
+}

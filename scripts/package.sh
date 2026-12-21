@@ -9,6 +9,10 @@ cd "$(dirname "$0")/.."
 
 scripts/validate.sh
 
+# Always package a fresh release build: bin/ may hold a dev build from
+# scripts/dev-bundle.sh (-tags devinstall), which must never ship.
+env -u UT_DEV_INSTALL scripts/build.sh
+
 ID=$(python3 -c "import json;print(json.load(open('manifest.json'))['id'])")
 VERSION=$(python3 -c "import json;print(json.load(open('manifest.json'))['version'])")
 OUT="dist/${ID}_${VERSION}_universal.tar.gz"
