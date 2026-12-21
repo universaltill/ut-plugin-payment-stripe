@@ -57,7 +57,7 @@ func (hostConnect) hasOwnKey() bool { return setting(secretKeySetting) != "" }
 // uiMain answers a ui.view.ask / ui.action.ask event on stdout and exits.
 func uiMain(raw []byte) {
 	_ = io.Discard
-	c := &connectCtx{host: hostConnect{}, kv: pluginKV, now: time.Now}
+	c := &connectCtx{host: hostConnect{}, kv: pluginKV, now: time.Now, enabled: connectEnabled(setting)}
 	out := c.answer(parseUIEvent(raw))
 	_, _ = os.Stdout.Write(append(out, '\n'))
 	os.Exit(0)

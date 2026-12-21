@@ -88,5 +88,9 @@
   "payment_stripe.connect.scan_or_open": "Scan with a phone, or open the link here.",
   "payment_stripe.connect.open_link": "Open the link on this till",
   "payment_stripe.connect.connecting": "Connecting Stripe...",
-  "reports.eod.stripe_fee": "Stripe fees (card payments)"
+  "reports.eod.stripe_fee": "Stripe fees (card payments)",
+  "payment_stripe.capabilities_preview.label": "Stripe extras preview (not switched on)",
+  "payment_stripe.capabilities_preview.help": "Off by default and hidden. Turns on manual capture, tip and cancel-button options and the receipt, display, dispute and tipping lookups. Not yet tested against real Stripe.",
+  "payment_stripe.app_connect.label": "Connect Stripe from the till (not switched on)",
+  "payment_stripe.app_connect.help": "Off by default and hidden. Shows the Connect your Stripe account card on Settings, Payments, Card readers. Not yet tested against the real Stripe App."
 }

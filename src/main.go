@@ -378,13 +378,16 @@ func main() {
 			api: hostStripe{sk: sk}, clk: realClock{}, kv: pluginKV,
 			sk: sk, currency: currency, readerID: readerID, hostMode: hostMode,
 			requestID: ev.ID, amount: amount, start: start,
-			manual:         setting("stripe_capture_method") == captureManual,
-			tipOff:         setting("stripe_tip_mode") == tipModeOff,
-			customerCancel: truthy(setting("stripe_customer_cancel")),
-			receiptEmail:   ev.Payload.Email,
 		}
+		// Dark gate (darkgate.go): legacy options while the preview is off.
+		opts := capsOptions(setting, ev.Payload.Email)
+		c.manual, c.tipOff, c.customerCancel, c.receiptEmail = opts.manual, opts.tipOff, opts.customerCancel, opts.receiptEmail
 		if out := c.run(); out.approved {
-			approveWithTip(amount, currency, out.authCode, out.tip)
+			tip := out.tip
+			if !opts.reportTip {
+				tip = 0
+			}
+			approveWithTip(amount, currency, out.authCode, tip)
 		} else {
 			decline(amount, currency, out.reason)
 		}
@@ -426,7 +429,9 @@ func capHookMain(kind string, p eventPayload) {
 		reason = "no_secret_key"
 	}
 	var out []byte
-	if reason != "" {
+	if !capsHooksEnabled(setting) {
+		out = capHookDark() // dark gate (darkgate.go): no Stripe call
+	} else if reason != "" {
 		out = hookFail(reason, nil)
 	} else {
 		currency := ""

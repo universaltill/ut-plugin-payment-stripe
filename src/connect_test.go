@@ -127,7 +127,7 @@ func newRig(t *testing.T) *rig {
 }
 
 func (r *rig) ctx() *connectCtx {
-	return &connectCtx{host: r.h, kv: r.kv, now: func() time.Time { return time.Unix(r.now, 0) }}
+	return &connectCtx{host: r.h, kv: r.kv, now: func() time.Time { return time.Unix(r.now, 0) }, enabled: true}
 }
 
 func (r *rig) view() viewDoc {

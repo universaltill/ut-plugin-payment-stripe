@@ -69,6 +69,8 @@ type connectCtx struct {
 	host connectHost
 	kv   kvStore
 	now  func() time.Time
+	// enabled is the dark gate (setting stripe_app_connect, darkgate.go).
+	enabled bool
 }
 
 type uiEvent struct {
@@ -225,7 +227,7 @@ func clipRunes(s string, n int) string {
 }
 
 func (c *connectCtx) answer(ev uiEvent) []byte {
-	if ev.View != connectView {
+	if !c.enabled || ev.View != connectView {
 		return docJSON(nil, nil, 0)
 	}
 	st := c.load()

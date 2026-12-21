@@ -178,7 +178,13 @@
           "value": "manual",
           "label": "payment_stripe.capture_method.opt.manual"
         }
-      ]
+      ],
+      "show_when": {
+        "key": "stripe_capabilities_preview",
+        "in": [
+          "true"
+        ]
+      }
     },
     {
       "key": "stripe_tip_mode",
@@ -196,14 +202,26 @@
           "value": "off",
           "label": "payment_stripe.tip_mode.opt.off"
         }
-      ]
+      ],
+      "show_when": {
+        "key": "stripe_capabilities_preview",
+        "in": [
+          "true"
+        ]
+      }
     },
     {
       "key": "stripe_tip_percents",
       "default_value": "",
       "scope": "global",
       "label": "payment_stripe.tip_percents.label",
-      "help": "payment_stripe.tip_percents.help"
+      "help": "payment_stripe.tip_percents.help",
+      "show_when": {
+        "key": "stripe_capabilities_preview",
+        "in": [
+          "true"
+        ]
+      }
     },
     {
       "key": "stripe_customer_cancel",
@@ -211,7 +229,13 @@
       "scope": "global",
       "type": "bool",
       "label": "payment_stripe.customer_cancel.label",
-      "help": "payment_stripe.customer_cancel.help"
+      "help": "payment_stripe.customer_cancel.help",
+      "show_when": {
+        "key": "stripe_capabilities_preview",
+        "in": [
+          "true"
+        ]
+      }
     },
     {
       "key": "stripe_test_card_without_reader",
@@ -226,7 +250,41 @@
       "default_value": "none",
       "scope": "global",
       "label": "payment_stripe.credential_source.label",
-      "help": "payment_stripe.credential_source.help"
+      "help": "payment_stripe.credential_source.help",
+      "show_when": {
+        "key": "stripe_app_connect",
+        "in": [
+          "true"
+        ]
+      }
+    },
+    {
+      "key": "stripe_capabilities_preview",
+      "default_value": false,
+      "scope": "global",
+      "type": "bool",
+      "label": "payment_stripe.capabilities_preview.label",
+      "help": "payment_stripe.capabilities_preview.help",
+      "show_when": {
+        "key": "currency",
+        "in": [
+          "never"
+        ]
+      }
+    },
+    {
+      "key": "stripe_app_connect",
+      "default_value": false,
+      "scope": "global",
+      "type": "bool",
+      "label": "payment_stripe.app_connect.label",
+      "help": "payment_stripe.app_connect.help",
+      "show_when": {
+        "key": "currency",
+        "in": [
+          "never"
+        ]
+      }
     }
   ],
   "entrypoint": "./bin/plugin.wasm",
