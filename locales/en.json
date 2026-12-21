@@ -26,5 +26,17 @@
   "payment_stripe.currency.opt.sek": "SEK – Swedish krona",
   "payment_stripe.currency.opt.try": "₺ TRY – Turkish lira",
   "payment_stripe.currency.opt.usd": "$ USD – US dollar",
-  "payment_stripe.tap.label": "Tap to Pay on iPhone"
+  "payment_stripe.tap.label": "Tap to Pay on iPhone",
+  "payment_stripe.capture_method.label": "Capture",
+  "payment_stripe.capture_method.help": "Automatic: the card is charged when the reader approves it. Manual: the reader authorises the card, then the payment is captured in the same step; if the capture fails the hold is released and nothing is charged.",
+  "payment_stripe.capture_method.opt.automatic": "Automatic",
+  "payment_stripe.capture_method.opt.manual": "Manual (authorise, then capture)",
+  "payment_stripe.tip_mode.label": "Tips on the reader",
+  "payment_stripe.tip_mode.help": "Stripe account: the reader shows a tip screen if your Stripe tipping settings have one (nothing changes). Off: the reader never shows a tip screen. Not available in every country.",
+  "payment_stripe.tip_mode.opt.account": "Use my Stripe tipping settings",
+  "payment_stripe.tip_mode.opt.off": "Off (no tip screen)",
+  "payment_stripe.tip_percents.label": "Tip percentages",
+  "payment_stripe.tip_percents.help": "Three whole percentages, for example 10,15,20. Applied to your reader's Stripe location when a manager asks for it; never applied by a payment.",
+  "payment_stripe.customer_cancel.label": "Cancel button on the reader",
+  "payment_stripe.customer_cancel.help": "Off by default. When on, the customer can cancel the payment on the reader's screen and the sale is declined as cancelled, with nothing charged."
 }

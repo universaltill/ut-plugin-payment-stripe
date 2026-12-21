@@ -252,17 +252,25 @@ const (
 	declined = 2 // non-zero exit → the till declines the tender (basket kept)
 )
 
-func approve(amount int64, currency, authCode string) {
+func approve(amount int64, currency, authCode string) { approveWithTip(amount, currency, authCode, 0) }
+
+// approveWithTip reports an on-reader tip as tip_amount (minor units), omitted
+// when zero so every other approval is byte-for-byte unchanged. Core reads it
+// off the authorize answer (same contract as the SumUp plugin).
+func approveWithTip(amount int64, currency, authCode string, tip int64) {
 	fields := map[string]any{
 		"provider": "stripe", "amount": amount, "currency": currency,
 		"outcome": "approved", "auth_code": authCode,
+	}
+	if tip > 0 {
+		fields["tip_amount"] = tip
 	}
 	if persistResult {
 		// transaction_ref: core stores it with the sale and hands it back on a
 		// refund (ut-docs#6438); auth_code keeps its meaning.
 		fields["transaction_ref"] = authCode
 		saveAuthorizeResult(pluginKV, fields, &recentEntry{
-			ID: curEventID, Ref: authCode, Amount: amount, At: time.Now().Unix(),
+			ID: curEventID, Ref: authCode, Amount: amount, Tip: tip, At: time.Now().Unix(),
 		})
 	}
 	result, _ := json.Marshal(fields)
@@ -322,6 +330,13 @@ func main() {
 		readersHook(ev.Payload)
 	}
 
+	// Capability hooks (receipt, display, disputes, tipping, capture, release):
+	// read/act answers, never an authorize result (caps_hooks.go).
+	if kind := capHookKind(ev.Type); kind != "" {
+		persistResult = false
+		capHookMain(kind, ev.Payload)
+	}
+
 	// Credential: host-supplied (ADR-0260, this call only) or the setting.
 	sk, hostMode, credReason := resolveKey(ev.Payload, setting("stripe_secret_key"))
 	if credReason != "" {
@@ -358,9 +373,13 @@ func main() {
 			api: hostStripe{sk: sk}, clk: realClock{}, kv: pluginKV,
 			sk: sk, currency: currency, readerID: readerID, hostMode: hostMode,
 			requestID: ev.ID, amount: amount, start: start,
+			manual:         setting("stripe_capture_method") == captureManual,
+			tipOff:         setting("stripe_tip_mode") == tipModeOff,
+			customerCancel: truthy(setting("stripe_customer_cancel")),
+			receiptEmail:   ev.Payload.Email,
 		}
 		if out := c.run(); out.approved {
-			approve(amount, currency, out.authCode)
+			approveWithTip(amount, currency, out.authCode, out.tip)
 		} else {
 			decline(amount, currency, out.reason)
 		}
@@ -392,4 +411,27 @@ func refundCharge(sk, hostMode string, p eventPayload) {
 		decline(p.Amount, "", hostKeyReason(reason, hostMode))
 	}
 	approve(p.Amount, "", id)
+}
+
+// capHookMain answers one capability hook and exits 0. A credential problem is
+// an {"ok":false} answer, never a decline: nothing here is a payment.
+func capHookMain(kind string, p eventPayload) {
+	sk, mode, reason := resolveKey(p, setting("stripe_secret_key"))
+	if reason == "" && sk == "" {
+		reason = "no_secret_key"
+	}
+	var out []byte
+	if reason != "" {
+		out = hookFail(reason, nil)
+	} else {
+		currency := ""
+		if kind == hookTipping {
+			if cur, decline := resolveCurrency(setting("currency"), p.Currency, shopContext()); decline == "" {
+				currency = cur
+			}
+		}
+		out = remapKeyError(capHookRun(kind, hostStripe{sk: sk}, p, setting("stripe_tip_percents"), currency), mode)
+	}
+	_, _ = os.Stdout.Write(append(out, '\n'))
+	os.Exit(approved)
 }

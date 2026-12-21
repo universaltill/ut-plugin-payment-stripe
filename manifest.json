@@ -1,8 +1,8 @@
 {
   "id": "com.universaltill.payment-stripe",
   "name": "Stripe Card Payments",
-  "version": "1.12.0",
-  "description": "Take card payments through Stripe. Authorization runs BEFORE the sale completes: the till asks Stripe to charge the amount and only finishes the sale if Stripe approves. Set your Stripe SECRET key (sk_...) in the settings. For card-present payments, add your Stripe reader on the till's Card readers page (Settings -> Payments -> Card readers, Universal Till 0.36.3 or later) — the till drives the reader (Reader S700 / WisePOS E, or a test simulated reader). With no reader the payment is declined (no_reader_chosen) and nothing is charged; the built-in Stripe test card runs only when the setting stripe_test_card_without_reader is on and the key is an sk_test_/rk_test_ key. When the shop connected through the Stripe App, the till passes a short-lived access token per call (never stored or logged) and a reader in the wrong mode (test/live) is refused. Card refunds are wired too: refunding a Stripe sale on the till refunds the original charge automatically.",
+  "version": "1.13.0",
+  "description": "Take card payments through Stripe. Authorization runs BEFORE the sale completes: the till asks Stripe to charge the amount and only finishes the sale if Stripe approves. Set your Stripe SECRET key (sk_...) in the settings. For card-present payments, add your Stripe reader on the till's Card readers page (Settings -> Payments -> Card readers, Universal Till 0.36.3 or later) — the till drives the reader (Reader S700 / WisePOS E, or a test simulated reader). With no reader the payment is declined (no_reader_chosen) and nothing is charged; the built-in Stripe test card runs only when the setting stripe_test_card_without_reader is on and the key is an sk_test_/rk_test_ key. When the shop connected through the Stripe App, the till passes a short-lived access token per call (never stored or logged) and a reader in the wrong mode (test/live) is refused. Card refunds are wired too: refunding a Stripe sale on the till refunds the original charge automatically. Optional (all off by default): manual capture (the card is authorised on the reader and captured inside the same payment; a failed capture releases the hold), on-reader tipping (turn the reader's tip screen off, or set three tip percentages for the reader's location; a tip the customer picks is passed back to the till), the reader's cancel button for the customer, and read-only lookups of the card block for a receipt and of disputes. Card payments on the server-driven route need the internet: there is no offline mode.",
   "author": "Universal Till",
   "website": "https://universaltill.com",
   "canonical_type": "payment",
@@ -147,6 +147,57 @@
       }
     },
     {
+      "key": "stripe_capture_method",
+      "default_value": "automatic",
+      "scope": "global",
+      "type": "choice",
+      "label": "payment_stripe.capture_method.label",
+      "help": "payment_stripe.capture_method.help",
+      "options": [
+        {
+          "value": "automatic",
+          "label": "payment_stripe.capture_method.opt.automatic"
+        },
+        {
+          "value": "manual",
+          "label": "payment_stripe.capture_method.opt.manual"
+        }
+      ]
+    },
+    {
+      "key": "stripe_tip_mode",
+      "default_value": "account",
+      "scope": "global",
+      "type": "choice",
+      "label": "payment_stripe.tip_mode.label",
+      "help": "payment_stripe.tip_mode.help",
+      "options": [
+        {
+          "value": "account",
+          "label": "payment_stripe.tip_mode.opt.account"
+        },
+        {
+          "value": "off",
+          "label": "payment_stripe.tip_mode.opt.off"
+        }
+      ]
+    },
+    {
+      "key": "stripe_tip_percents",
+      "default_value": "",
+      "scope": "global",
+      "label": "payment_stripe.tip_percents.label",
+      "help": "payment_stripe.tip_percents.help"
+    },
+    {
+      "key": "stripe_customer_cancel",
+      "default_value": false,
+      "scope": "global",
+      "type": "bool",
+      "label": "payment_stripe.customer_cancel.label",
+      "help": "payment_stripe.customer_cancel.help"
+    },
+    {
       "key": "stripe_test_card_without_reader",
       "default_value": false,
       "scope": "global",
@@ -172,6 +223,30 @@
     {
       "event": "payment.stripe.readers",
       "action": "stripe.readers"
+    },
+    {
+      "event": "payment.stripe.receipt",
+      "action": "stripe.receipt"
+    },
+    {
+      "event": "payment.stripe.display",
+      "action": "stripe.display"
+    },
+    {
+      "event": "payment.stripe.disputes",
+      "action": "stripe.disputes"
+    },
+    {
+      "event": "payment.stripe.tipping",
+      "action": "stripe.tipping"
+    },
+    {
+      "event": "payment.stripe.capture",
+      "action": "stripe.capture"
+    },
+    {
+      "event": "payment.stripe.release",
+      "action": "stripe.release"
     },
     {
       "event": "payment.stripe_tap.authorize",

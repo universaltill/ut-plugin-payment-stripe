@@ -57,6 +57,7 @@ type outcome struct {
 	approved bool
 	authCode string // PaymentIntent id when approved
 	reason   string // decline code otherwise
+	tip      int64  // on-reader tip in minor units, 0 when none (read back from Stripe)
 }
 
 type terminalCharger struct {
@@ -70,6 +71,14 @@ type terminalCharger struct {
 	requestID string // the till's authorize event id; "" on an older till
 	amount    int64
 	start     time.Time
+
+	// Capabilities (caps.go). All off by default: the legacy behaviour.
+	manual         bool   // capture_method=manual, captured inside the call after authorisation
+	tipOff         bool   // process_config[skip_tipping]=true: never show the reader's tip screen
+	customerCancel bool   // process_config[enable_customer_cancellation]=true
+	receiptEmail   string // PaymentIntent receipt_email (validated; never logged)
+
+	lastTotal, lastTip int64 // PaymentIntent amount and amount_details.tip.amount from the latest read
 }
 
 // PaymentIntent outcomes this flow distinguishes.
@@ -86,7 +95,16 @@ const retryStartBudget = 6 * time.Second
 
 func (c *terminalCharger) elapsed() time.Duration { return c.clk.now().Sub(c.start) }
 
-func (c *terminalCharger) paid(pi string) outcome { return outcome{approved: true, authCode: pi} }
+// paid turns "the card was authorised" into the final verdict. With manual
+// capture the money is only held until captured (caps.go captureHeld).
+func (c *terminalCharger) paid(pi string) outcome {
+	if c.manual {
+		if o, done := c.captureHeld(pi); done {
+			return o
+		}
+	}
+	return c.approvedOutcome(pi)
+}
 
 func refused(reason string) outcome { return outcome{reason: reason} }
 
@@ -132,7 +150,14 @@ func (c *terminalCharger) run() outcome {
 	if c.requestID != "" {
 		idem = fmt.Sprintf("ut-%s-%d", c.requestID, rec.Seq)
 	}
-	form := fmt.Sprintf("amount=%d&currency=%s&payment_method_types[]=card_present&capture_method=automatic", c.amount, c.currency)
+	captureMethod := "automatic"
+	if c.manual {
+		captureMethod = "manual"
+	}
+	form := fmt.Sprintf("amount=%d&currency=%s&payment_method_types[]=card_present&capture_method=%s", c.amount, c.currency, captureMethod)
+	if validReceiptEmail(c.receiptEmail) {
+		form += "&receipt_email=" + url.QueryEscape(c.receiptEmail)
+	}
 	if c.requestID != "" {
 		form += "&metadata[ut_request_id]=" + url.QueryEscape(c.requestID)
 	}
@@ -162,7 +187,7 @@ func (c *terminalCharger) run() outcome {
 	putAttempt(c.kv, rec)
 
 	// 2. Tell the reader to collect + process the payment.
-	body, _, ok = c.api.call("POST", "/v1/terminal/readers/"+c.readerID+"/process_payment_intent", "payment_intent="+pi.ID, "")
+	body, _, ok = c.api.call("POST", "/v1/terminal/readers/"+c.readerID+"/process_payment_intent", "payment_intent="+pi.ID+c.processConfig(), "")
 	var rd struct {
 		Error stripeError `json:"error"`
 	}
@@ -217,6 +242,18 @@ func (c *terminalCharger) run() outcome {
 			}
 			return refused("outcome_unknown")
 		}
+		if c.customerCancel && st == "requires_payment_method" && declined == "" && c.readerFailureCode() == "customer_canceled" {
+			// The customer pressed the reader's cancel button (documented
+			// failure_code customer_canceled): stop and cancel, a tap that
+			// slipped in is still approved.
+			switch c.settle(pi.ID, false, true) {
+			case piPaid:
+				return c.paid(pi.ID)
+			case piCancelled:
+				return refused("customer_canceled")
+			}
+			return refused("outcome_unknown")
+		}
 		c.clk.sleep(pollInterval)
 	}
 
@@ -263,12 +300,24 @@ func (c *terminalCharger) state(pi string) (status, declined string) {
 	}
 	var p struct {
 		Status string `json:"status"`
-		Last   *struct {
+		Amount int64  `json:"amount"`
+		Detail *struct {
+			Tip *struct {
+				Amount *int64 `json:"amount"`
+			} `json:"tip"`
+		} `json:"amount_details"`
+		Last *struct {
 			Code        string `json:"code"`
 			DeclineCode string `json:"decline_code"`
 		} `json:"last_payment_error"`
 	}
 	_ = json.Unmarshal(body, &p)
+	if p.Amount > 0 {
+		c.lastTotal, c.lastTip = p.Amount, 0
+		if p.Detail != nil && p.Detail.Tip != nil && p.Detail.Tip.Amount != nil {
+			c.lastTip = *p.Detail.Tip.Amount
+		}
+	}
 	if p.Last != nil {
 		declined = firstNonEmpty(p.Last.DeclineCode, p.Last.Code, "card_declined")
 	}
