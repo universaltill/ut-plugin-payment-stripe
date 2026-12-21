@@ -2,13 +2,13 @@
   "id": "com.universaltill.payment-stripe",
   "name": "Stripe Card Payments",
   "version": "1.13.0",
-  "description": "Take card payments through Stripe. Authorization runs BEFORE the sale completes: the till asks Stripe to charge the amount and only finishes the sale if Stripe approves. Set your Stripe SECRET key (sk_...) in the settings. For card-present payments, add your Stripe reader on the till's Card readers page (Settings -> Payments -> Card readers, Universal Till 0.36.3 or later) — the till drives the reader (Reader S700 / WisePOS E, or a test simulated reader). With no reader the payment is declined (no_reader_chosen) and nothing is charged; the built-in Stripe test card runs only when the setting stripe_test_card_without_reader is on and the key is an sk_test_/rk_test_ key. When the shop connected through the Stripe App, the till passes a short-lived access token per call (never stored or logged) and a reader in the wrong mode (test/live) is refused. Card refunds are wired too: refunding a Stripe sale on the till refunds the original charge automatically. Optional (all off by default): manual capture (the card is authorised on the reader and captured inside the same payment; a failed capture releases the hold), on-reader tipping (turn the reader's tip screen off, or set three tip percentages for the reader's location; a tip the customer picks is passed back to the till), the reader's cancel button for the customer, and read-only lookups of the card block for a receipt and of disputes. Card payments on the server-driven route need the internet: there is no offline mode.",
+  "description": "Take card payments through Stripe. Authorization runs BEFORE the sale completes: the till asks Stripe to charge the amount and only finishes the sale if Stripe approves. Set your Stripe SECRET key (sk_...) in the settings. For card-present payments, add your Stripe reader on the till's Card readers page (Settings -> Payments -> Card readers, Universal Till 0.36.3 or later) — the till drives the reader (Reader S700 / WisePOS E, or a test simulated reader). With no reader the payment is declined (no_reader_chosen) and nothing is charged; the built-in Stripe test card runs only when the setting stripe_test_card_without_reader is on and the key is an sk_test_/rk_test_ key. When the shop connected through the Stripe App, the till passes a short-lived access token per call (never stored or logged) and a reader in the wrong mode (test/live) is refused. Card refunds are wired too: refunding a Stripe sale on the till refunds the original charge automatically.",
   "author": "Universal Till",
   "website": "https://universaltill.com",
   "canonical_type": "payment",
   "runtime": "wasm",
   "device_arch": "any",
-  "min_pos_version": "0.36.3",
+  "min_pos_version": "0.43.0",
   "permissions": [
     "pos.tender",
     "events:receive",
@@ -17,7 +17,10 @@
     "device:tap_to_pay",
     "net:payment_broker",
     "storage",
-    "blob:own"
+    "blob:own",
+    "ui:page",
+    "ui:slot:payments.providers",
+    "secret:write"
   ],
   "locales": [
     "en-US"
@@ -28,7 +31,12 @@
       "key": "stripe",
       "label": "Card (Stripe)",
       "sort_order": 4,
-      "trigger_event": "payment.stripe.requested"
+      "trigger_event": "payment.stripe.requested",
+      "config": {
+        "connect": {
+          "source_setting": "credential_source"
+        }
+      }
     },
     {
       "type": "payment",
@@ -40,6 +48,14 @@
         "tap": true,
         "provider": "stripe"
       }
+    },
+    {
+      "type": "page",
+      "key": "setup",
+      "label": "payment_stripe.connect.title",
+      "route": "/plugin/com.universaltill.payment-stripe/setup",
+      "view": "com.universaltill.payment-stripe.setup",
+      "slot": "payments.providers"
     }
   ],
   "settings": [
@@ -204,6 +220,13 @@
       "type": "bool",
       "label": "payment_stripe.test_card.label",
       "help": "payment_stripe.test_card.help"
+    },
+    {
+      "key": "credential_source",
+      "default_value": "none",
+      "scope": "global",
+      "label": "payment_stripe.credential_source.label",
+      "help": "payment_stripe.credential_source.help"
     }
   ],
   "entrypoint": "./bin/plugin.wasm",
@@ -263,9 +286,21 @@
     {
       "event": "payment.stripe_tap.readers",
       "action": "stripe_tap.readers"
+    },
+    {
+      "event": "ui.view.ask",
+      "action": "setup.view"
+    },
+    {
+      "event": "ui.action.ask",
+      "action": "setup.action"
     }
   ],
   "views_used": [
     "shop.context.v2"
+  ],
+  "link_hosts": [
+    "stripe.com",
+    "*.stripe.com"
   ]
 }

@@ -309,6 +309,11 @@ func main() {
 	amount := ev.Payload.Amount
 	curEventID = ev.ID
 
+	// The Connect Stripe panel (slot payments.providers): view + action asks.
+	if strings.HasPrefix(ev.Type, "ui.") {
+		uiMain(raw)
+	}
+
 	// Post-sale settle notification: when core already holds the reference
 	// (transaction_ref) nothing is stored; otherwise link the sale to its
 	// approval in a link bucket (links.go, recent.go). Never blocks the sale.
