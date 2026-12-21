@@ -440,7 +440,7 @@ func TestTapManifest(t *testing.T) {
 		} `json:"hooks"`
 	}
 	_ = json.Unmarshal(raw, &m)
-	if m.Version != "1.13.0" || m.MinPOS != minPOSForSetupSlot {
+	if m.Version != "1.13.0" || m.MinPOS != "0.36.3" {
 		t.Fatalf("version %q min_pos %q", m.Version, m.MinPOS)
 	}
 	has := func(p string) bool {
@@ -462,7 +462,7 @@ func TestTapManifest(t *testing.T) {
 				t.Fatalf("tap entry %+v", e)
 			}
 		}
-		if e.Key == "stripe" && (len(e.Config) != 1 || e.Config["connect"] == nil || e.TriggerEvent != "payment.stripe.requested") {
+		if e.Key == "stripe" && (e.Config != nil || e.TriggerEvent != "payment.stripe.requested") {
 			t.Fatalf("legacy entry changed: %+v", e)
 		}
 	}

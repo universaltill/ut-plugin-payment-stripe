@@ -18,9 +18,15 @@ BASE=$(python3 -c "import json;print(json.load(open('manifest.json'))['version']
 VERSION="${BASE}-dev${N}"
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
-python3 - "$VERSION" "$STAGE/manifest.json" <<'PY'
+# Connect Stripe is dark in the release manifest: merge its surface
+# (connect-manifest.json) and switch its flag on, for this debug bundle only.
+python3 scripts/connect-manifest.py manifest.json connect-manifest.json > "$STAGE/merged.json"
+python3 - "$VERSION" "$STAGE/manifest.json" "$STAGE/merged.json" <<'PY'
 import json, sys
-m = json.load(open("manifest.json"))
+m = json.load(open(sys.argv[3]))
+for s in m["settings"]:
+    if s["key"] == "stripe_app_connect":
+        s["default_value"] = True
 m["version"] = sys.argv[1]
 m["min_pos_version"] = "0.36.3"
 # the fake Stripe listens on 127.0.0.1: a devplugins till (and only that build) accepts it as a link host
@@ -28,6 +34,7 @@ import os
 m["link_hosts"] = list(m.get("link_hosts", [])) + os.environ.get("UT_DEV_LINK_HOSTS", "127.0.0.1").split()
 json.dump(m, open(sys.argv[2], "w"), indent=2, ensure_ascii=False)
 PY
+rm -f "$STAGE/merged.json"
 cp -R bin locales README.md "$STAGE/"
 OUT="dist/bin/${ID}_${VERSION}_universal.tar.gz"
 mkdir -p dist/bin

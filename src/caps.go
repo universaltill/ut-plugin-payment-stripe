@@ -74,25 +74,47 @@ func validReceiptEmail(e string) bool {
 // (cancel) and only then declines capture_failed; if the release cannot be
 // shown, the verdict is outcome_unknown, never a guessed decline.
 func (c *terminalCharger) captureHeld(pi string) (outcome, bool) {
+	// No call starts after hardDeadline (the host gate kills the call at
+	// 30 s): a spent budget is outcome_unknown, and the retry reads the
+	// PaymentIntent before anything else.
+	unknown := refused("outcome_unknown")
+	if !c.inBudget() {
+		return unknown, true
+	}
 	switch c.status(pi) {
 	case "succeeded":
 		return c.approvedOutcome(pi), true
 	case "requires_capture":
 	default:
-		return refused("outcome_unknown"), true
+		return unknown, true
+	}
+	if !c.inBudget() {
+		return unknown, true
 	}
 	c.api.call("POST", "/v1/payment_intents/"+url.PathEscape(pi)+"/capture", "", "ut-cap-"+pi)
+	if !c.inBudget() {
+		return unknown, true
+	}
 	switch c.status(pi) {
 	case "succeeded":
 		return c.approvedOutcome(pi), true
 	case "requires_capture":
+		if !c.inBudget() {
+			return unknown, true
+		}
 		c.api.call("POST", "/v1/payment_intents/"+url.PathEscape(pi)+"/cancel", "", "")
+		if !c.inBudget() {
+			return unknown, true
+		}
 		if c.status(pi) == "canceled" {
 			return refused(declineCaptureFailed), true
 		}
 	}
-	return refused("outcome_unknown"), true
+	return unknown, true
 }
+
+// inBudget reports whether another call may still start (hardDeadline).
+func (c *terminalCharger) inBudget() bool { return c.elapsed() < hardDeadline }
 
 func (c *terminalCharger) approvedOutcome(pi string) outcome {
 	return outcome{approved: true, authCode: pi, tip: tipFor(c.lastTotal, c.amount, c.lastTip)}

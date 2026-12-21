@@ -381,13 +381,9 @@ func main() {
 		}
 		// Dark gate (darkgate.go): legacy options while the preview is off.
 		opts := capsOptions(setting, ev.Payload.Email)
-		c.manual, c.tipOff, c.customerCancel, c.receiptEmail = opts.manual, opts.tipOff, opts.customerCancel, opts.receiptEmail
+		applyCaps(c, opts)
 		if out := c.run(); out.approved {
-			tip := out.tip
-			if !opts.reportTip {
-				tip = 0
-			}
-			approveWithTip(amount, currency, out.authCode, tip)
+			approveWithTip(amount, currency, out.authCode, reportedTip(out, opts))
 		} else {
 			decline(amount, currency, out.reason)
 		}
@@ -424,23 +420,25 @@ func refundCharge(sk, hostMode string, p eventPayload) {
 // capHookMain answers one capability hook and exits 0. A credential problem is
 // an {"ok":false} answer, never a decline: nothing here is a payment.
 func capHookMain(kind string, p eventPayload) {
-	sk, mode, reason := resolveKey(p, setting("stripe_secret_key"))
-	if reason == "" && sk == "" {
-		reason = "no_secret_key"
-	}
 	var out []byte
 	if !capsHooksEnabled(setting) {
-		out = capHookDark() // dark gate (darkgate.go): no Stripe call
-	} else if reason != "" {
-		out = hookFail(reason, nil)
+		out = capHookDark() // dark gate (darkgate.go): nothing read, no Stripe call
 	} else {
-		currency := ""
-		if kind == hookTipping {
-			if cur, decline := resolveCurrency(setting("currency"), p.Currency, shopContext()); decline == "" {
-				currency = cur
-			}
+		sk, mode, reason := resolveKey(p, setting("stripe_secret_key"))
+		if reason == "" && sk == "" {
+			reason = "no_secret_key"
 		}
-		out = remapKeyError(capHookRun(kind, hostStripe{sk: sk}, p, setting("stripe_tip_percents"), currency), mode)
+		if reason != "" {
+			out = hookFail(reason, nil)
+		} else {
+			currency := ""
+			if kind == hookTipping {
+				if cur, decline := resolveCurrency(setting("currency"), p.Currency, shopContext()); decline == "" {
+					currency = cur
+				}
+			}
+			out = remapKeyError(capHookAnswer(kind, setting, hostStripe{sk: sk}, p, currency), mode)
+		}
 	}
 	_, _ = os.Stdout.Write(append(out, '\n'))
 	os.Exit(approved)

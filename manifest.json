@@ -8,7 +8,7 @@
   "canonical_type": "payment",
   "runtime": "wasm",
   "device_arch": "any",
-  "min_pos_version": "0.43.0",
+  "min_pos_version": "0.36.3",
   "permissions": [
     "pos.tender",
     "events:receive",
@@ -17,10 +17,7 @@
     "device:tap_to_pay",
     "net:payment_broker",
     "storage",
-    "blob:own",
-    "ui:page",
-    "ui:slot:payments.providers",
-    "secret:write"
+    "blob:own"
   ],
   "locales": [
     "en-US"
@@ -31,12 +28,7 @@
       "key": "stripe",
       "label": "Card (Stripe)",
       "sort_order": 4,
-      "trigger_event": "payment.stripe.requested",
-      "config": {
-        "connect": {
-          "source_setting": "credential_source"
-        }
-      }
+      "trigger_event": "payment.stripe.requested"
     },
     {
       "type": "payment",
@@ -48,14 +40,6 @@
         "tap": true,
         "provider": "stripe"
       }
-    },
-    {
-      "type": "page",
-      "key": "setup",
-      "label": "payment_stripe.connect.title",
-      "route": "/plugin/com.universaltill.payment-stripe/setup",
-      "view": "com.universaltill.payment-stripe.setup",
-      "slot": "payments.providers"
     }
   ],
   "settings": [
@@ -246,19 +230,6 @@
       "help": "payment_stripe.test_card.help"
     },
     {
-      "key": "credential_source",
-      "default_value": "none",
-      "scope": "global",
-      "label": "payment_stripe.credential_source.label",
-      "help": "payment_stripe.credential_source.help",
-      "show_when": {
-        "key": "stripe_app_connect",
-        "in": [
-          "true"
-        ]
-      }
-    },
-    {
       "key": "stripe_capabilities_preview",
       "default_value": false,
       "scope": "global",
@@ -266,21 +237,7 @@
       "label": "payment_stripe.capabilities_preview.label",
       "help": "payment_stripe.capabilities_preview.help",
       "show_when": {
-        "key": "currency",
-        "in": [
-          "never"
-        ]
-      }
-    },
-    {
-      "key": "stripe_app_connect",
-      "default_value": false,
-      "scope": "global",
-      "type": "bool",
-      "label": "payment_stripe.app_connect.label",
-      "help": "payment_stripe.app_connect.help",
-      "show_when": {
-        "key": "currency",
+        "key": "stripe_test_card_without_reader",
         "in": [
           "never"
         ]
@@ -344,21 +301,9 @@
     {
       "event": "payment.stripe_tap.readers",
       "action": "stripe_tap.readers"
-    },
-    {
-      "event": "ui.view.ask",
-      "action": "setup.view"
-    },
-    {
-      "event": "ui.action.ask",
-      "action": "setup.action"
     }
   ],
   "views_used": [
     "shop.context.v2"
-  ],
-  "link_hosts": [
-    "stripe.com",
-    "*.stripe.com"
   ]
 }

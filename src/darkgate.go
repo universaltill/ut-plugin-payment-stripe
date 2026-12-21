@@ -47,3 +47,25 @@ func capHookDark() []byte { return hookFail("not_enabled", nil) }
 
 // connectEnabled: the Connect Stripe panel draws and acts only when on.
 func connectEnabled(get func(string) string) bool { return truthy(get(connectFlagSetting)) }
+
+// applyCaps sets the charger's capability options (the zero value while dark).
+func applyCaps(c *terminalCharger, o capsOpts) {
+	c.manual, c.tipOff, c.customerCancel, c.receiptEmail = o.manual, o.tipOff, o.customerCancel, o.receiptEmail
+}
+
+// reportedTip is the tip_amount for an approval: 0 (omitted) while dark.
+func reportedTip(out outcome, o capsOpts) int64 {
+	if !o.reportTip {
+		return 0
+	}
+	return out.tip
+}
+
+// capHookAnswer answers one capability hook. While dark it answers
+// not_enabled before anything else: no key read, no Stripe call.
+func capHookAnswer(kind string, get func(string) string, api stripeAPI, p eventPayload, currency string) []byte {
+	if !capsHooksEnabled(get) {
+		return capHookDark()
+	}
+	return capHookRun(kind, api, p, get("stripe_tip_percents"), currency)
+}

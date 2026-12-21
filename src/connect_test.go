@@ -1103,7 +1103,7 @@ type manifestFile struct {
 
 func TestManifestDeclaresTheSetupPanel(t *testing.T) {
 	var m manifestFile
-	readJSON(t, "../manifest.json", &m)
+	readConnectManifest(t, &m)
 	if m.Version != "1.13.0" {
 		t.Fatalf("version %s", m.Version)
 	}
@@ -1165,7 +1165,7 @@ func TestManifest_PaymentEntryDeclaresConnectAndSourceSettingIsPlain(t *testing.
 			Help  string `json:"help"`
 		} `json:"settings"`
 	}
-	readJSON(t, "../manifest.json", &m)
+	readConnectManifest(t, &m)
 	ok := false
 	for _, e := range m.Entries {
 		if e.Type == "payment" && e.Key == connectProvider {
@@ -1226,7 +1226,7 @@ func TestManifest_DeclaresLinkHostsThatMatchTheInstallLinkRule(t *testing.T) {
 	var m struct {
 		LinkHosts []string `json:"link_hosts"`
 	}
-	readJSON(t, "../manifest.json", &m)
+	readConnectManifest(t, &m)
 	if len(m.LinkHosts) == 0 || len(m.LinkHosts) > 8 {
 		t.Fatalf("link_hosts = %v", m.LinkHosts)
 	}
@@ -1248,7 +1248,7 @@ func TestManifest_TypedKeyIsADeclaredSecretSetting(t *testing.T) {
 			Type string `json:"type"`
 		} `json:"settings"`
 	}
-	readJSON(t, "../manifest.json", &m)
+	readConnectManifest(t, &m)
 	for _, s := range m.Settings {
 		if s.Key == secretKeySetting && s.Type == "secret" {
 			return

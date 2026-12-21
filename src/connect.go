@@ -308,8 +308,7 @@ func (c *connectCtx) action(st connState, ev uiEvent) connState {
 			}
 		}
 	case "disconnect":
-		a, code := c.call("disconnect", map[string]any{"has_own_key": c.host.hasOwnKey()})
-		_ = a
+		_, code := c.call("disconnect", map[string]any{"has_own_key": c.host.hasOwnKey()})
 		if code != "" {
 			n := noticeFor(code)
 			if n == "failed" || n == "expired" {

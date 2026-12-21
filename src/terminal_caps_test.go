@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // Capability tests for the charger (manual capture, on-reader tips, customer
@@ -169,4 +170,54 @@ func TestReceiptEmailSentOnlyWhenValid(t *testing.T) {
 	if !validReceiptEmail("buyer@example.com") {
 		t.Error("plain address refused")
 	}
+}
+
+// Manual capture never starts a call past hardDeadline: the host gate kills
+// the call at 30 s, so a spent budget answers outcome_unknown (pending) and
+// leaves the hold for the retry, which reads the PaymentIntent first.
+func TestManualCaptureRespectsTheCallBudget(t *testing.T) {
+	w, c := capWorld(t, func(c *terminalCharger) { c.manual = true })
+	w.pis["pi_9"] = &capPI{ID: "pi_9", Status: "requires_capture", Capture: "manual", Currency: "gbp", Amount: 1250}
+	c.start = c.clk.now().Add(-hardDeadline)
+	o, done := c.captureHeld("pi_9")
+	if !done || o.approved || o.reason != "outcome_unknown" {
+		t.Fatalf("spent budget: outcome %+v done %v", o, done)
+	}
+	if n := len(w.reqs); n != 0 {
+		t.Fatalf("spent budget must start no call, got %d", n)
+	}
+}
+
+func TestManualCaptureReleaseRespectsTheCallBudget(t *testing.T) {
+	w, c := capWorld(t, func(c *terminalCharger) { c.manual = true })
+	w.failCapture = true
+	w.pis["pi_9"] = &capPI{ID: "pi_9", Status: "requires_capture", Capture: "manual", Currency: "gbp", Amount: 1250}
+	clk := c.clk.(*fakeClock)
+	// Each call takes 1 s: status and capture fit, the status read after the
+	// capture ends past the deadline, so the release (cancel) must not start.
+	c.api = tickingAPI{inner: c.api, clk: clk, step: time.Second}
+	c.start = clk.t.Add(-hardDeadline + 2500*time.Millisecond)
+	o, _ := c.captureHeld("pi_9")
+	if o.approved || o.reason != "outcome_unknown" {
+		t.Fatalf("outcome %+v", o)
+	}
+	if got := w.count("POST", "/capture"); got != 1 {
+		t.Fatalf("capture calls %d, want 1", got)
+	}
+	if got := w.count("POST", "/cancel"); got != 0 {
+		t.Fatalf("no cancel may start past the deadline, got %d", got)
+	}
+}
+
+// tickingAPI advances the fake clock by step on every call.
+type tickingAPI struct {
+	inner stripeAPI
+	clk   *fakeClock
+	step  time.Duration
+}
+
+func (a tickingAPI) call(method, path, form, idemKey string) ([]byte, int, bool) {
+	b, st, ok := a.inner.call(method, path, form, idemKey)
+	a.clk.t = a.clk.t.Add(a.step)
+	return b, st, ok
 }
