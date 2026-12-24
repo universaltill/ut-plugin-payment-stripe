@@ -127,11 +127,10 @@ Rules:
   A refund that is already held must be settled as in step 2; one started after those
   3 days ignores it. If a refund was left unknown before the
   update and is more than 3 days old, check the Dashboard before you repeat it.
-- Tap to Pay on iPhone goes through the cloud, which gives a total and no list. If an
-  older refund of the payment is open and the total cannot be read, the plugin sends
-  nothing (`refund_not_sent`): try again later. If the total could not be read when the
-  older refund was sent, step 3 cannot settle it and the new one is sent: check the
-  Dashboard first.
+- Tap to Pay on iPhone goes through the cloud, which gives a total and no list. If that
+  total cannot be read, the plugin sends nothing (`refund_not_sent`): try again later.
+  Only a refund sent by v1.14.2 or older without that total cannot be settled by step 3:
+  the new one is sent, so check the Dashboard first.
 
 ### Pay again after an unknown payment (v1.14.2)
 
@@ -141,6 +140,19 @@ this sale's payment. If it was cancelled, a new one starts. Until that is known,
 other problem on the retry (reader, key, connection, currency, a setting) is also
 answered as `outcome_unknown`, so that the till does not free the sale for cash. If it
 stays so, check the payment in the Stripe Dashboard first.
+
+Since v1.15.0 a payment goes to the reader only after its reference is stored. If that
+fails, the payment is cancelled and declined with `start_failed`: nothing was charged.
+
+### What happened to a payment: `payment.stripe.status` (v1.15.0)
+
+A till with the outcome lookup (ut-docs `reference/payment-provider-contract.md`,
+section A; not in till v0.45.0) can ask what became of a payment, a capture or a release.
+The plugin only reads: its own record, else the till's reference, else Stripe's search by
+`metadata[ut_request_id]`. It answers `approved` only for exactly the asked amount (a tip
+taken on the reader is in `tip_amount`), `cancelled`, `declined` (capture or release: the
+hold still stands), `not_found`, and `pending` for everything else. It works with the
+preview switch off. Tap to Pay keeps the cloud's own lookup.
 
 ## Reader per call and reader state (v1.9.0, ut-docs#6566)
 

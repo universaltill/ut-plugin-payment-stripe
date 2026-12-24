@@ -1,6 +1,6 @@
 # Stripe capability matrix (ut-docs#8550, epic #8546)
 
-What Stripe offers for in-person payments, and what this plugin does with it (v1.14.0). Stripe pages read on
+What Stripe offers for in-person payments, and what this plugin does with it (v1.15.0). Stripe pages read on
 2026-12-24.
 
 - **Everything marked "dark" is off** until the hidden setting `stripe_capabilities_preview` is on. Off = the
@@ -18,6 +18,7 @@ What Stripe offers for in-person payments, and what this plugin does with it (v1
 | Late tap, lost answer | cancel, then read the payment; `outcome_unknown` | live | yes | same |
 | Refund, full, part, per leg | `.refund` | live | yes | terminal/features/refunds |
 | Readers: list and state | `.readers` | live | yes | api/terminal/readers |
+| What happened to a payment, capture or release | `.status` | live, also with the preview off | contract A | search, api/payment_intents/object |
 | Tap to Pay on iPhone | `stripe_tap` through the till's broker | live | yes | (broker, not this plugin) |
 | Card lines on the printed receipt | `receipt_text` on the approve answer; `.receipt` `read` for a reprint | dark | yes, core prints `receipt_text` | terminal/features/receipts, api/charges/object |
 | Stripe's own email receipt | payload `email`, `.receipt` `send` | dark | no seam: core sends no customer address to a plugin | terminal/features/receipts |
@@ -39,8 +40,7 @@ What Stripe offers for in-person payments, and what this plugin does with it (v1
 
 | Capability | Why |
 |---|---|
-| `.status` (contract A) | Core asks it before it retries a locked sale. Declaring it while the plugin answers `not_enabled` would keep such a sale locked, so it needs its own reviewed change. Without it a manager closes a hold left open by a restart. |
-| Longer wait (`authorize_wait_seconds`) and `.cancel` | Changes the live payment (18 s to tap today). A tip screen needs it: **do this before tips go live.** |
+| Longer wait (`authorize_wait_seconds`) and `.cancel` | Changes the live payment (18 s to tap today). On a till with contract A, Pay again only asks `.status`: a payment that is still open at Stripe then keeps the sale locked, and New sale leaves that payment open. A tip screen needs it: **do this before tips go live.** |
 | Extended holds | Limited to some merchant categories (terminal/features/extended-authorizations). |
 | Tips written on the paper receipt (overcapture) | United States only, some categories (terminal/features/collecting-tips/on-receipt). |
 | Offline card payments | Not possible with server-driven readers (terminal/payments/collect-card-payment). |
@@ -81,12 +81,12 @@ off: `not_enabled`, with no Stripe call. Amounts are integer minor units.
 
 ## Going live
 
-1. A run against a Stripe test account with a simulated reader (ut-docs#7081) for every dark row.
+1. The run in `docs/test-mode-run.md` (Stripe test account, simulated reader, ut-docs#7081).
 2. In `manifest.json`, the card entry's `config`: `"hold": true` and `"tip_eligible_amount": true`. They are left
    out now on purpose: a till that knows them would offer holds that this plugin still refuses.
-3. **`.status` first** (contract A, ut-docs PR 8775), before the preview is switched on for holds. Stripe stores a 500 for
-   the same idempotency key for at least 24 hours. A `.capture` that met one stays `outcome_unknown` under that request
-   id for as long, and only `.status` or a manager can settle it sooner.
+3. A till with contract A before the preview is switched on for holds. Stripe stores a 500 for the same idempotency key for
+   at least 24 hours; a `.capture` that met one stays `outcome_unknown` that long, and only `.status` (built, v1.15.0) or a manager
+   settles it sooner.
 4. The preview setting on, per shop or by default, in a reviewed release.
 
 ## Not verified
