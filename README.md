@@ -124,7 +124,8 @@ Rules:
   the Dashboard) may be the one that was asked for, so the plugin answers
   `outcome_unknown` and sends nothing. This applies only to a refund made before the
   update, or up to a day after it, and only for 3 days after that refund was made.
-  Then it is ignored and Refund works again. If a refund was left unknown before the
+  A refund that is already held must be settled as in step 2; one started after those
+  3 days ignores it. If a refund was left unknown before the
   update and is more than 3 days old, check the Dashboard before you repeat it.
 - Tap to Pay on iPhone goes through the cloud, which gives a total and no list. If an
   older refund of the payment is open and the total cannot be read, the plugin sends
