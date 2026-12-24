@@ -390,7 +390,7 @@ func main() {
 	}
 	// No reader id: decline no_reader_chosen, unless the explicit test-card
 	// setting is on with a test key (noreader.go).
-	if id, reason := chargeWithoutReader(hostStripe{sk: sk}, sk, setting("stripe_test_card_without_reader"), currency, amount); reason == "" {
+	if id, reason := chargeWithoutReader(hostStripe{sk: sk}, sk, hostMode, setting("stripe_test_card_without_reader"), currency, amount, ev.ID); reason == "" {
 		approve(amount, currency, id)
 	} else {
 		decline(amount, currency, hostKeyReason(reason, hostMode))

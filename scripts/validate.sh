@@ -35,3 +35,6 @@ if errs:
     print("FAIL: " + "; ".join(errs)); sys.exit(1)
 print(f"ok {m['id']} v{m['version']}")
 PY
+# Every setting default has the JSON type its declared type asks for: the
+# marketplace refuses the release otherwise (ut-docs#8235).
+python3 scripts/check-setting-defaults.py manifest.json connect-manifest.json
