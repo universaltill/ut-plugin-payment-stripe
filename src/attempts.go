@@ -7,7 +7,10 @@ package main
 // last maxAttempts tenders are kept — a retry comes seconds or minutes
 // after its timeout, never hundreds of sales later.
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"regexp"
+)
 
 const (
 	attemptsKey = "attempts"
@@ -46,6 +49,10 @@ func loadAttempts(kv kvStore) []attemptEntry {
 	_ = json.Unmarshal([]byte(kv.get(attemptsKey)), &list)
 	return list
 }
+
+// storeIDRe: what goes into metadata ut_store (Stripe: values up to 500
+// characters, docs.stripe.com/api/metadata). An id, never a name.
+var storeIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 // strictKV can tell "no value" from "could not read".
 type strictKV interface {

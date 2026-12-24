@@ -443,7 +443,7 @@ func TestTapManifest(t *testing.T) {
 		} `json:"hooks"`
 	}
 	_ = json.Unmarshal(raw, &m)
-	if m.Version != "1.15.0" || m.MinPOS != "0.36.3" {
+	if m.Version != "1.16.0" || m.MinPOS != "0.36.3" {
 		t.Fatalf("version %q min_pos %q", m.Version, m.MinPOS)
 	}
 	has := func(p string) bool {
@@ -472,7 +472,7 @@ func TestTapManifest(t *testing.T) {
 	if !found {
 		t.Fatal("no stripe_tap entry")
 	}
-	want := map[string]bool{"payment.stripe.status": false, "payment.stripe_tap.authorize": false, "payment.stripe_tap.requested": false, "payment.stripe_tap.refund": false}
+	want := map[string]bool{"payment.stripe.status": false, "payment.stripe.cancel": false, "payment.stripe_tap.authorize": false, "payment.stripe_tap.requested": false, "payment.stripe_tap.refund": false}
 	for _, h := range m.Hooks {
 		if h.Event == "payment.stripe_tap.status" {
 			t.Error("a tap entry keeps the broker's own status route (contract A)")

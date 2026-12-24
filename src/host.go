@@ -7,6 +7,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -91,10 +92,23 @@ func (o overflowKV) get(k string) string {
 	return string(b)
 }
 
+// errBlobDenied: the till has not granted blob:own (host code -2).
+var errBlobDenied = errors.New("permission blob:own not granted")
+
+// fallbackRead is a fallback blob read for lookup. Without blob:own no fallback blob
+// can have been written, so "not granted" counts as none.
+func fallbackRead(b blobStore, name string) ([]byte, bool, error) {
+	v, found, err := b.get(name)
+	if errors.Is(err, errBlobDenied) {
+		return nil, false, nil
+	}
+	return v, found, err
+}
+
 // lookup is get that reports a read the host refused.
 func (o overflowKV) lookup(k string) (string, error) {
 	if o.blobs != nil {
-		if b, found, err := o.blobs.get(fallbackBlob + k); err != nil || found {
+		if b, found, err := fallbackRead(o.blobs, fallbackBlob+k); err != nil || found {
 			return string(b), err
 		}
 	}
@@ -102,7 +116,7 @@ func (o overflowKV) lookup(k string) (string, error) {
 	if err != nil || v != "" || o.blobs == nil {
 		return v, err
 	}
-	b, found, err := o.blobs.get(oldFallbackBlob + k)
+	b, found, err := fallbackRead(o.blobs, oldFallbackBlob+k)
 	if err != nil || !found {
 		return "", err
 	}
@@ -162,6 +176,7 @@ type eventPayload struct {
 	ReaderID           string   `json:"reader_id"`     // ut-docs#6566: per-call reader (authorize)
 	ReaderKind         string   `json:"reader_kind"`   // display only
 	Op                 string   `json:"op"`            // payment.stripe.readers: "state"
+	StoreID            string   `json:"store_id"`      // authorize: the till's shop id (proposed, not yet sent by a till)
 	Kind               string   `json:"kind"`          // payment.stripe.status: authorize, capture or release
 	Readers            []string `json:"readers"`       // payment.stripe.readers: refs to check
 	LocationID         string   `json:"location_id"`   // payment.stripe.readers op "list": optional tml_ filter
