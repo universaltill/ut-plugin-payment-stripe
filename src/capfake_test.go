@@ -389,6 +389,21 @@ func (w *capWire) readerAction(id, op string, form url.Values, send func(int, an
 		}
 		rd.Action = map[string]any{"type": "set_reader_display", "status": "in_progress"}
 		send(200, w.readerJSON(id, rd))
+	case "collect_inputs":
+		// docs.stripe.com/api/terminal/readers/collect_inputs
+		if busy {
+			apiErr(400, "terminal_reader_busy")
+			return
+		}
+		rd.ProcessCfg = form
+		var ins []any
+		for i := 0; form.Get(fmt.Sprintf("inputs[%d][type]", i)) != ""; i++ {
+			typ := form.Get(fmt.Sprintf("inputs[%d][type]", i))
+			ins = append(ins, map[string]any{"type": typ, "skipped": false, typ: map[string]any{"value": nil}})
+		}
+		rd.Action = map[string]any{"type": "collect_inputs", "status": "in_progress",
+			"collect_inputs": map[string]any{"inputs": ins, "metadata": map[string]any{"ut_request_id": form.Get("metadata[ut_request_id]")}}}
+		send(200, w.readerJSON(id, rd))
 	case "cancel_action":
 		if busy && rd.ProcessCfg.Get("authorizing") == "1" {
 			apiErr(400, "terminal_reader_busy")

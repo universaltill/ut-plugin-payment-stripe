@@ -324,14 +324,7 @@ func displayAnswer(api stripeAPI, p eventPayload) []byte {
 	if p.Op == "clear" {
 		path = "/v1/terminal/readers/" + p.ReaderID + "/cancel_action"
 	}
-	body, status, ok := api.call("POST", path, form, "")
-	if !ok {
-		return hookFail("network_error", nil)
-	}
-	if status != 200 {
-		return hookFail(apiReason(status, body), nil)
-	}
-	return hookOK(nil)
+	return posted(api.call("POST", path, form, ""))
 }
 
 // ---- disputes (read-back only) --------------------------------------------------
@@ -395,6 +388,7 @@ const (
 	hookCapture  = "capture"
 	hookRelease  = "release"
 	hookIncr     = "increment"
+	hookInputs   = "inputs"
 
 	captureManual = "manual"
 )
@@ -406,7 +400,7 @@ func capHookKind(evType string) string {
 		return ""
 	}
 	switch k := strings.TrimPrefix(evType, prefix); k {
-	case hookReceipt, hookDisplay, hookDisputes, hookTipping, hookCapture, hookRelease, hookIncr:
+	case hookReceipt, hookDisplay, hookDisputes, hookTipping, hookCapture, hookRelease, hookIncr, hookInputs:
 		return k
 	}
 	return ""
@@ -433,6 +427,8 @@ func capHookRun(kind string, api stripeAPI, p eventPayload, tipPercents, currenc
 		return releaseAnswer(api, p)
 	case hookIncr:
 		return incrementAnswer(api, p)
+	case hookInputs:
+		return inputsAnswer(api, p)
 	}
 	return hookFail("invalid_op", nil)
 }

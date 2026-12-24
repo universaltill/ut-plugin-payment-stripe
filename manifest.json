@@ -291,6 +291,10 @@
       "action": "stripe.increment"
     },
     {
+      "event": "payment.stripe.inputs",
+      "action": "stripe.inputs"
+    },
+    {
       "event": "payment.stripe_tap.authorize",
       "action": "stripe_tap.authorize"
     },

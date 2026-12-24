@@ -237,7 +237,7 @@ func TestChargerOptionsWiring(t *testing.T) {
 func TestCapHookAnswerDarkMakesNoCall(t *testing.T) {
 	w, srv := newCapWire(t)
 	api := httpStripe{srv.URL}
-	for _, kind := range []string{"receipt", "display", "disputes", "tipping", "capture", "release", "increment"} {
+	for _, kind := range []string{"receipt", "display", "disputes", "tipping", "capture", "release", "increment", "inputs"} {
 		m := answerMap(t, capHookAnswer(kind, settingsOf(map[string]string{"stripe_secret_key": "sk_test_x"}), api, eventPayload{TransactionRef: "pi_1", ReaderID: "tmr_1"}, ""))
 		if m["ok"] != false || m["error"] != "not_enabled" {
 			t.Errorf("%s dark answer %v", kind, m)

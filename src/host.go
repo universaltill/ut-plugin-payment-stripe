@@ -124,7 +124,9 @@ type eventPayload struct {
 	TipAmounts         []int64  `json:"tip_amounts"`   // .tipping op "apply": three fixed amounts, minor units
 	TipSwitchAt        int64    `json:"tip_threshold"` // .tipping op "apply": below it amounts, from it percentages
 	// TipEligible is the part of Amount tips are suggested on; nil = all of it.
-	TipEligible *int64 `json:"tip_eligible_amount"`
+	TipEligible *int64     `json:"tip_eligible_amount"`
+	Inputs      []inputAsk `json:"inputs"`     // .inputs op "start"
+	RequestID   string     `json:"request_id"` // .inputs: ties an answer to the question
 	// Hold: authorise only, capture later (payment.stripe.capture/.release).
 	Hold bool `json:"hold"`
 	// Tip is the tip already inside Amount (core's own tip entry).

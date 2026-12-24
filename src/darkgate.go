@@ -73,5 +73,8 @@ func capHookAnswer(kind string, get func(string) string, api stripeAPI, p eventP
 	if !capsHooksEnabled(get) {
 		return capHookDark()
 	}
+	if p.Op == "supported" { // "is this switched on?", asked by core before it shows a button
+		return hookOK(nil)
+	}
 	return capHookRun(kind, api, p, get("stripe_tip_percents"), currency)
 }

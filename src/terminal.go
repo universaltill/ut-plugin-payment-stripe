@@ -263,7 +263,7 @@ func (c *terminalCharger) run() outcome {
 			}
 			return refused("outcome_unknown")
 		}
-		if c.customerCancel && st == "requires_payment_method" && declined == "" && c.readerFailureCode() == "customer_canceled" {
+		if c.customerCancel && st == "requires_payment_method" && declined == "" && c.customerCancelled(pi.ID) {
 			// The customer pressed the reader's cancel button (documented
 			// failure_code customer_canceled): stop and cancel, a tap that
 			// slipped in is still approved.
@@ -271,7 +271,7 @@ func (c *terminalCharger) run() outcome {
 			case piPaid:
 				return c.paid(pi.ID)
 			case piCancelled:
-				return refused("customer_canceled")
+				return refused(declineCancelled)
 			}
 			return refused("outcome_unknown")
 		}

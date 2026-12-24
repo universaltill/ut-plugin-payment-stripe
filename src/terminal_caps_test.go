@@ -139,7 +139,7 @@ func TestNoProcessConfigByDefault(t *testing.T) {
 	}
 }
 
-func TestCustomerCancelButtonDeclinesCustomerCanceled(t *testing.T) {
+func TestCustomerCancelButtonDeclinesCancelled(t *testing.T) {
 	w, c := capWorld(t, func(c *terminalCharger) { c.customerCancel = true })
 	w.cancelOnTap = true
 	out := c.run()
@@ -147,7 +147,9 @@ func TestCustomerCancelButtonDeclinesCustomerCanceled(t *testing.T) {
 	if req.form.Get("process_config[enable_customer_cancellation]") != "true" {
 		t.Fatalf("form %v", req.form)
 	}
-	if out.approved || out.reason != "customer_canceled" {
+	// The contract's code: the cashier reads "cancelled on the card machine,
+	// nothing was charged" (payment-provider-contract, ut-docs#8740).
+	if out.approved || out.reason != "cancelled" {
 		t.Fatalf("outcome %+v", out)
 	}
 	if w.pis["pi_1"].Status != "canceled" {
@@ -220,4 +222,19 @@ func (a tickingAPI) call(method, path, form, idemKey string) ([]byte, int, bool)
 	b, st, ok := a.inner.call(method, path, form, idemKey)
 	a.clk.t = a.clk.t.Add(a.step)
 	return b, st, ok
+}
+
+// Only the cancel button on OUR payment counts, not a reader action left over
+// from another one.
+func TestCustomerCancelOfAnotherPaymentIsIgnored(t *testing.T) {
+	w, c := capWorld(t, nil)
+	w.readers["tmr_1"].Action = map[string]any{"type": "process_payment_intent", "status": "failed", "failure_code": "customer_canceled",
+		"process_payment_intent": map[string]any{"payment_intent": "pi_other"}}
+	if c.customerCancelled("pi_1") {
+		t.Fatal("another payment was cancelled, not this one")
+	}
+	w.readers["tmr_1"].Action["process_payment_intent"] = map[string]any{"payment_intent": "pi_1"}
+	if !c.customerCancelled("pi_1") {
+		t.Fatal("our payment was cancelled")
+	}
 }

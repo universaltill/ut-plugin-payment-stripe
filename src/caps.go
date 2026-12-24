@@ -25,8 +25,7 @@ import (
 )
 
 const (
-	declineCaptureFailed    = "capture_failed"
-	declineCustomerCanceled = "customer_canceled"
+	declineCaptureFailed = "capture_failed"
 )
 
 // processConfig is the extra form for process_payment_intent ("" = none).
@@ -129,21 +128,23 @@ func (c *terminalCharger) approvedOutcome(pi string) outcome {
 	return out
 }
 
-// readerFailureCode returns the reader action's failure_code when the action
-// ended failed, else "" (also when the read failed).
-func (c *terminalCharger) readerFailureCode() string {
+// customerCancelled: the customer pressed the reader's cancel button on this
+// payment (documented: action failed, failure_code customer_canceled). False
+// also when the read failed: the poll goes on.
+func (c *terminalCharger) customerCancelled(pi string) bool {
 	body, _, ok := c.api.call("GET", "/v1/terminal/readers/"+url.PathEscape(c.readerID), "", "")
 	if !ok {
-		return ""
+		return false
 	}
 	var r struct {
 		Action *struct {
 			Status      string `json:"status"`
 			FailureCode string `json:"failure_code"`
+			Process     struct {
+				PaymentIntent string `json:"payment_intent"`
+			} `json:"process_payment_intent"`
 		} `json:"action"`
 	}
-	if json.Unmarshal(body, &r) != nil || r.Action == nil || r.Action.Status != "failed" {
-		return ""
-	}
-	return r.Action.FailureCode
+	return json.Unmarshal(body, &r) == nil && r.Action != nil && r.Action.Status == "failed" &&
+		r.Action.FailureCode == "customer_canceled" && r.Action.Process.PaymentIntent == pi
 }
