@@ -26,7 +26,7 @@ func stripeTooLarge(code string) bool {
 // (ut-docs#6598). When t says an earlier try may have gone through, Stripe's
 // list is read before anything is sent (refundopen.go).
 func refundOne(api stripeAPI, pi string, amount int64, idem string, t refundTry) (refID string, done, tooLarge bool, reason string) {
-	if t.look() {
+	if t.mustLook() || len(t.others) > 0 {
 		r, found, reason := findRefund(api, pi, amount, idem, t)
 		if found {
 			reason = refundVerdict(r.Status)
@@ -58,8 +58,11 @@ func refundOne(api stripeAPI, pi string, amount int64, idem string, t refundTry)
 	switch {
 	case rf.Error.Type == "idempotency_error": // this key already made a request
 		return "", false, false, errOutcomeUnknown
-	case rf.Error.Code != "" || rf.Error.Type != "" || status >= 400:
-		return "", false, stripeTooLarge(rf.Error.Code), firstNonEmpty(rf.Error.Code, "refund_failed")
+	case status >= 400 && status < 500 && (rf.Error.Code != "" || rf.Error.Type != ""): // Stripe's own refusal
+		logf("stripe: refund on %s refused: %d %s", maskRef(pi), status, scrubRefs(firstNonEmpty(rf.Error.Code, rf.Error.Type)))
+		return "", false, stripeTooLarge(rf.Error.Code), declineRefundDenied
+	case status != 200 || rf.Error.Code != "" || rf.Error.Type != "": // not an answer of Stripe
+		return "", false, false, errOutcomeUnknown
 	}
 	reason = refundVerdict(rf.Status)
 	return rf.ID, reason == "", false, reason
@@ -79,7 +82,7 @@ func legacyRefundKey(eventID, pi string) string {
 // It never guesses a charge: no reference means unknown_original_payment.
 // With a per-leg refund_amount (ut-docs#6603) it hands over to refundLegs.
 func refundSale(api stripeAPI, kv kvStore, links linkStore, p eventPayload) (refID, decline string) {
-	return refundBook{kv: kv, blobs: links.blobs}.run(p.EventID, func(t refundTry) (string, string) {
+	return refundBook{kv: kv, blobs: links.blobs}.run(newOpenRefund(p), func(t refundTry) (string, string) {
 		if perLegMode(p) {
 			return refundLegs(api, p, t)
 		}
@@ -95,7 +98,7 @@ func refundWhole(api stripeAPI, kv kvStore, links linkStore, p eventPayload, t r
 		}
 		return "", declineUnknownOriginal
 	}
-	last := "refund_failed"
+	last := declineRefundDenied
 	for _, pi := range refs {
 		id, done, tooLarge, reason := refundOne(api, pi, p.Amount, legacyRefundKey(p.EventID, pi), t)
 		if done {

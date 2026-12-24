@@ -7,7 +7,9 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -48,12 +50,13 @@ func (c *capKV) put(k string, v []byte) error {
 var blobNameRe = regexp.MustCompile(`^[a-z0-9._-]{1,128}$`)
 
 type fakeBlobs struct {
-	m       map[string][]byte
-	quota   int
-	deny    bool
-	denyDel bool
-	writes  int
-	maxSize int
+	m        map[string][]byte
+	quota    int
+	deny     bool
+	denyDel  bool
+	denyList bool
+	writes   int
+	maxSize  int
 }
 
 func newFakeBlobs() *fakeBlobs { return &fakeBlobs{m: map[string][]byte{}, quota: 50 << 20} }
@@ -93,6 +96,13 @@ func (f *fakeBlobs) put(name string, b []byte) error {
 	return nil
 }
 
+func (f *fakeBlobs) list() ([]string, error) {
+	if f.deny || f.denyList {
+		return nil, fmt.Errorf("blob_list: -2")
+	}
+	return slices.Sorted(maps.Keys(f.m)), nil
+}
+
 func (f *fakeBlobs) del(name string) error {
 	if f.deny || f.denyDel {
 		return fmt.Errorf("blob: -2")
@@ -121,6 +131,9 @@ func (r *refundAPI) call(method, path, form, idemKey string) ([]byte, int, bool)
 	r.idems = append(r.idems, idemKey)
 	pi := strings.SplitN(strings.TrimPrefix(form, "payment_intent="), "&", 2)[0]
 	if a, ok := r.answers[pi]; ok {
+		if strings.HasPrefix(a, `{"error"`) && r.status == 200 {
+			return []byte(a), 400, true
+		}
 		return []byte(a), r.status, true
 	}
 	return []byte(`{"id":"re_` + pi + `","status":"succeeded"}`), 200, true
@@ -428,7 +441,7 @@ func TestP9_SplitTenderLegs(t *testing.T) {
 		t.Fatalf("400 -> %v dec=%q", api.refundedPIs(), dec)
 	}
 	api = &refundAPI{answers: map[string]string{"pi_1": `{"error":{"code":"card_declined"}}`}}
-	if _, dec := w.refund(api, eventPayload{Amount: 400, OriginalPayments: legs}); dec != "card_declined" || len(api.calls) != 1 {
+	if _, dec := w.refund(api, eventPayload{Amount: 400, OriginalPayments: legs}); dec != "refund_denied" || len(api.calls) != 1 {
 		t.Fatalf("other error must decline without trying the next leg: dec=%q calls=%v", dec, api.calls)
 	}
 }

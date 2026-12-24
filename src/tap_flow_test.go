@@ -40,6 +40,9 @@ func (b *fakeBroker) providerCall(provider, op string, body []byte) ([]byte, int
 	}
 	switch op {
 	case "session_status":
+		if len(b.statusAns) == 0 && b.statusRC == 0 {
+			return nil, -3 // not scripted
+		}
 		b.calls = append(b.calls, "status")
 		if b.statusRC < 0 {
 			return nil, b.statusRC
@@ -349,7 +352,7 @@ func TestTapRefund_WholeAmountWithoutLegs(t *testing.T) {
 func TestTapRefund_BrokerErrorFailsClosed(t *testing.T) {
 	b, _ := newBroker()
 	b.refundAns = []string{`{"error":{"code":"refund_exceeds"}}`}
-	if id, reason := tapRefund(b, newBook(), eventPayload{Amount: 750}); id != "" || reason != "refund_exceeds" {
+	if id, reason := tapRefund(b, newBook(), eventPayload{Amount: 750}); id != "" || reason != "refund_denied" {
 		t.Fatalf("id %q reason %q", id, reason)
 	}
 	b2, _ := newBroker()
@@ -440,7 +443,7 @@ func TestTapManifest(t *testing.T) {
 		} `json:"hooks"`
 	}
 	_ = json.Unmarshal(raw, &m)
-	if m.Version != "1.14.1" || m.MinPOS != "0.36.3" {
+	if m.Version != "1.14.2" || m.MinPOS != "0.36.3" {
 		t.Fatalf("version %q min_pos %q", m.Version, m.MinPOS)
 	}
 	has := func(p string) bool {

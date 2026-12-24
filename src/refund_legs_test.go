@@ -120,7 +120,7 @@ func (a *afterN) call(m, p, f, k string) ([]byte, int, bool) {
 func TestLegsFirstLegFailsIsNotPartial(t *testing.T) {
 	api := newLedger(map[string]int64{"pi_A": 100, "pi_B": 2000})
 	p := legPay(5000, "evt-1", leg("pi_A", 3000, i64(3000)), leg("pi_B", 2000, i64(2000)))
-	if _, d := refundSale(api, memKV{}, noLinks(), p); d != "amount_too_large" {
+	if _, d := refundSale(api, memKV{}, noLinks(), p); d != "refund_denied" {
 		t.Fatalf("got %q", d)
 	}
 	if len(api.idemKeys) != 1 {

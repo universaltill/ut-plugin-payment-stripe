@@ -83,9 +83,9 @@ func (l *ledgerStripe) call(method, path, form, idemKey string) ([]byte, int, bo
 		left := l.captured[pi] - l.refunded[pi]
 		switch {
 		case left == 0:
-			body = []byte(`{"error":{"code":"charge_already_refunded"}}`)
+			body, status = []byte(`{"error":{"code":"charge_already_refunded"}}`), 400
 		case amt > left:
-			body = []byte(`{"error":{"code":"amount_too_large"}}`)
+			body, status = []byte(`{"error":{"code":"amount_too_large"}}`), 400
 		default:
 			l.refunded[pi] += amt
 			l.n++

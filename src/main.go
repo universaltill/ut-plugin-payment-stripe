@@ -70,6 +70,9 @@ func blobRead(h int32, dstPtr, dstCap uint32) int32
 //go:wasmimport ut blob_delete
 func blobDelete(nPtr, nLen uint32) int32
 
+//go:wasmimport ut blob_list
+func blobList(dstPtr, dstCap uint32) int32
+
 const apiBase = "https://api.stripe.com"
 
 func ptrOf(b []byte) (uint32, uint32) {
@@ -154,6 +157,32 @@ func (hostStorage) get(key string) string {
 type hostBlobs struct{}
 
 const maxBlobRead = 1 << 20
+
+func (hostBlobs) list() ([]string, error) {
+	buf := make([]byte, 64<<10)
+	for {
+		bp, bc := ptrOf(buf)
+		n := blobList(bp, bc)
+		if n < 0 || n > maxBlobRead {
+			return nil, fmt.Errorf("blob_list: host code %d", n)
+		}
+		if int(n) > len(buf) {
+			buf = make([]byte, n)
+			continue
+		}
+		var ents []struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(buf[:n], &ents); err != nil {
+			return nil, err
+		}
+		names := make([]string, 0, len(ents))
+		for _, e := range ents {
+			names = append(names, e.Name)
+		}
+		return names, nil
+	}
+}
 
 func (hostBlobs) del(name string) error {
 	np, nl := ptrOf([]byte(name))

@@ -288,7 +288,7 @@ func TestSimulatedS700(t *testing.T) {
 	t.Run("refund_over_full_declines", func(t *testing.T) {
 		needSale(t)
 		id, decl := refund(100, runID+"-rf3", nil)
-		if id != "" || (decl != "charge_already_refunded" && decl != "amount_too_large") {
+		if id != "" || decl != "refund_denied" {
 			t.Errorf("refund id=%q decline=%q", id, decl)
 		}
 		t.Logf("over-refund decline code: %s", decl)

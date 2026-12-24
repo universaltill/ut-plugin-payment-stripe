@@ -150,6 +150,18 @@ func (h *wasmHost) hostModule(ctx context.Context) {
 		}
 		return 0
 	})
+	f("blob_list", func(_ context.Context, m api.Module, dp, dc uint32) int32 {
+		names, err := h.blobs.list()
+		if err != nil {
+			return -2
+		}
+		ents := []map[string]any{}
+		for _, n := range names {
+			ents = append(ents, map[string]any{"name": n, "size": len(h.blobs.m[n])})
+		}
+		raw, _ := json.Marshal(ents)
+		return give(m, dp, dc, string(raw))
+	})
 	f("payment_provider_call", func(_ context.Context, m api.Module, _, _, _, _, _, _, dp, dc uint32) int32 {
 		h.brokered++
 		if h.brokerRC < 0 {
@@ -216,10 +228,17 @@ func TestTheBuiltPluginKeepsAnUnknownRefundOpen(t *testing.T) {
 		t.Errorf("paid %d of 500", h.stripe.refunded["pi_A"])
 	}
 
+	h.stripe.script = []string{"lost"}
+	want("a new refund, lost answer", "stripe", "evt-6", 2, "outcome_unknown")
+	want("the till closed it and asks under a new id", "stripe", "evt-7", 0, "")
+	if h.stripe.refunded["pi_A"] != 1000 {
+		t.Errorf("paid %d of 1000", h.stripe.refunded["pi_A"])
+	}
+
 	posts := h.stripe.posts
 	h.blobs.quota = 0
-	want("nothing can be written down", "stripe", "evt-3", 2, "refund_not_recorded")
-	want("nothing can be written down, broker", "stripe_tap", "evt-3", 2, "refund_not_recorded")
+	want("nothing can be written down", "stripe", "evt-3", 2, "refund_not_sent")
+	want("nothing can be written down, broker", "stripe_tap", "evt-3", 2, "refund_not_sent")
 	if h.stripe.posts != posts || h.brokered != 0 {
 		t.Errorf("sent anyway: %d, %d", h.stripe.posts-posts, h.brokered)
 	}
@@ -229,7 +248,7 @@ func TestTheBuiltPluginKeepsAnUnknownRefundOpen(t *testing.T) {
 	want("broker, no answer", "stripe_tap", "evt-4", 2, "outcome_unknown")
 	h.brokerRC = -2
 	want("broker, then denied", "stripe_tap", "evt-4", 2, "outcome_unknown")
-	want("broker, another refund denied", "stripe_tap", "evt-5", 2, "refund_denied")
+	want("broker, another refund denied", "stripe_tap", "evt-5", 2, "refund_not_sent")
 	h.brokerRC, h.broker = 0, `{"refund_id":"re_9","status":"succeeded"}`
 	want("broker, the same refund again", "stripe_tap", "evt-4", 0, "")
 }

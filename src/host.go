@@ -24,6 +24,7 @@ type blobStore interface {
 	get(name string) (data []byte, found bool, err error)
 	put(name string, b []byte) error
 	del(name string) error
+	list() (names []string, err error)
 }
 
 // logHook is set by main.go to the host's log_write; tests capture it.
@@ -60,21 +61,30 @@ func readGrow(call func(dst []byte) int32) (string, int32) {
 
 // overflowKV is the plugin's storage with a fallback: a till already at the
 // host's 1,024-key cap cannot create ANY new key, so a write the storage
-// refuses goes to the blob "kv-<key>" and reads look there when storage has
-// nothing. It only ever carries the few fixed keys (last_txn, attempts).
+// refuses goes to the blob "kv2-<key>". That blob exists only while it is newer
+// than storage, so it is read first: the older value must not hide it. (Up to
+// v1.14.1 the blob was "kv-<key>" and read last; it still
+// is.) It only ever carries the few fixed keys (last_txn, attempts).
+const (
+	fallbackBlob    = "kv2-"
+	oldFallbackBlob = "kv-"
+)
+
 type overflowKV struct {
 	raw   kvStore
 	blobs blobStore
 }
 
 func (o overflowKV) get(k string) string {
-	if v := o.raw.get(k); v != "" {
+	if o.blobs != nil {
+		if b, found, err := o.blobs.get(fallbackBlob + k); err == nil && found {
+			return string(b)
+		}
+	}
+	if v := o.raw.get(k); v != "" || o.blobs == nil {
 		return v
 	}
-	if o.blobs == nil {
-		return ""
-	}
-	b, found, err := o.blobs.get("kv-" + k)
+	b, found, err := o.blobs.get(oldFallbackBlob + k)
 	if err != nil || !found {
 		return ""
 	}
@@ -83,10 +93,18 @@ func (o overflowKV) get(k string) string {
 
 func (o overflowKV) put(k string, v []byte) error {
 	err := o.raw.put(k, v)
-	if err == nil || o.blobs == nil {
+	if o.blobs == nil {
 		return err
 	}
-	if berr := o.blobs.put("kv-"+k, v); berr != nil {
+	if err == nil {
+		if o.blobs.del(fallbackBlob+k) == nil {
+			return nil
+		}
+		if _, found, gerr := o.blobs.get(fallbackBlob + k); gerr != nil || !found {
+			return nil // nothing hides the new value
+		}
+	}
+	if berr := o.blobs.put(fallbackBlob+k, v); berr != nil {
 		return fmt.Errorf("storage: %v; blob: %v", err, berr)
 	}
 	return nil
