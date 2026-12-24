@@ -40,6 +40,9 @@ type piInfo struct {
 	Livemode   *bool
 	ChargedAt  int64 // the charge's created time, 0 without a charge
 	Card       cardPresent
+	Tip        int64  // taken on the reader
+	RequestID  string // metadata ut_request_id: the till's authorize request
+	Hold       bool   // metadata ut_hold: made to be held
 }
 
 func parsePI(body []byte) (piInfo, bool) {
@@ -51,12 +54,19 @@ func parsePI(body []byte) (piInfo, bool) {
 		Received   int64           `json:"amount_received"`
 		Livemode   *bool           `json:"livemode"`
 		Charge     json.RawMessage `json:"latest_charge"`
+		Details    struct {
+			Tip struct {
+				Amount int64 `json:"amount"`
+			} `json:"tip"`
+		} `json:"amount_details"`
+		Metadata map[string]string `json:"metadata"`
 	}
 	if json.Unmarshal(body, &p) != nil || p.Status == "" {
 		return piInfo{}, false
 	}
 	info := piInfo{Status: cleanASCII(p.Status, 40), Currency: strings.ToLower(p.Currency), Amount: p.Amount,
-		Capturable: p.Capturable, Received: p.Received, Livemode: p.Livemode}
+		Capturable: p.Capturable, Received: p.Received, Livemode: p.Livemode,
+		Tip: p.Details.Tip.Amount, RequestID: p.Metadata["ut_request_id"], Hold: p.Metadata["ut_hold"] == "1"}
 	var ch struct {
 		Created int64 `json:"created"`
 		Details struct {

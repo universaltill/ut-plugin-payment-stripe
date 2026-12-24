@@ -29,14 +29,19 @@ type wasmHost struct {
 	mod      wazero.CompiledModule
 	settings map[string]string
 	kv       map[string]string
-	kvFails  bool // storage_set refuses
+	kvFails  bool  // storage_set refuses
+	kvGetRC  int32 // storage_get answers this host code when not 0
 	blobs    *fakeBlobs
 	stripe   *ledgerStripe
 	charges  stripeAPI // answers instead of stripe when set
 	clock    int64     // nanoseconds; a sleep only moves it
 	brokerRC int32
-	broker   string // the broker's answer when brokerRC is 0
+	broker   string        // the broker's answer when brokerRC is 0
+	session  string        // its answer to session_status
+	tap      func() string // the card sheet's answer; nil: not permitted
 	brokered int
+
+	answer string // what the last call printed
 
 	puts  map[int32]*bytes.Buffer
 	names map[int32]string
@@ -61,7 +66,7 @@ func newWasmHost(t *testing.T) *wasmHost {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &wasmHost{t: t, settings: map[string]string{"stripe_secret_key": "sk_test_x"}, kv: map[string]string{}, blobs: newFakeBlobs(),
+	h := &wasmHost{t: t, settings: map[string]string{"stripe_secret_key": "sk_test_x"}, session: `{"refunded_minor":0}`, kv: map[string]string{}, blobs: newFakeBlobs(),
 		stripe: newLedger(map[string]int64{"pi_A": 1250}), puts: map[int32]*bytes.Buffer{}, names: map[int32]string{}, reads: map[int32]*bytes.Reader{}}
 	ctx := context.Background()
 	h.rt = wazero.NewRuntime(ctx)
@@ -92,6 +97,9 @@ func (h *wasmHost) hostModule(ctx context.Context) {
 	})
 	f("view_query", func(_ context.Context, _ api.Module, _, _, _, _, _, _ uint32) int32 { return -1 })
 	f("storage_get", func(_ context.Context, m api.Module, kp, kl, dp, dc uint32) int32 {
+		if h.kvGetRC != 0 {
+			return h.kvGetRC
+		}
 		if v, ok := h.kv[get(m, kp, kl)]; ok {
 			return give(m, dp, dc, v)
 		}
@@ -177,14 +185,22 @@ func (h *wasmHost) hostModule(ctx context.Context) {
 		raw, _ := json.Marshal(ents)
 		return give(m, dp, dc, string(raw))
 	})
-	f("payment_provider_call", func(_ context.Context, m api.Module, _, _, _, _, _, _, dp, dc uint32) int32 {
+	f("payment_provider_call", func(_ context.Context, m api.Module, _, _, op, ol, _, _, dp, dc uint32) int32 {
 		h.brokered++
+		if get(m, op, ol) == "session_status" {
+			return give(m, dp, dc, h.session)
+		}
 		if h.brokerRC < 0 {
 			return h.brokerRC
 		}
 		return give(m, dp, dc, h.broker)
 	})
-	f("tap_to_pay_request", func(_ context.Context, _ api.Module, _, _, _, _ uint32) int32 { return -2 })
+	f("tap_to_pay_request", func(_ context.Context, m api.Module, _, _, dp, dc uint32) int32 {
+		if h.tap == nil {
+			return -2
+		}
+		return give(m, dp, dc, h.tap())
+	})
 	f("payment_connect", func(_ context.Context, _ api.Module, _, _, _, _, _, _, _, _ uint32) int32 { return -2 })
 	f("secret_set", func(_ context.Context, _ api.Module, _, _, _, _ uint32) int32 { return -2 })
 	if _, err := b.Instantiate(ctx); err != nil {
@@ -222,6 +238,7 @@ func (h *wasmHost) send(id, typ string, payload map[string]any) (exit uint32, de
 	var ans struct {
 		Code string `json:"decline_code"`
 	}
+	h.answer = out.String()
 	if json.Unmarshal(out.Bytes(), &ans) != nil {
 		h.t.Fatalf("answer %q", out.String())
 	}
@@ -275,4 +292,23 @@ func TestTheBuiltPluginKeepsAnUnknownRefundOpen(t *testing.T) {
 	want("broker, another refund denied", "stripe_tap", "evt-5", 2, "refund_not_sent")
 	h.brokerRC, h.broker = 0, `{"refund_id":"re_9","status":"succeeded"}`
 	want("broker, the same refund again", "stripe_tap", "evt-4", 0, "")
+}
+
+// The card was declined, but the plugin's storage cannot note that the attempt
+// ended. The decline is still certain: the sale must not stay locked.
+func TestTheBuiltPluginPassesOnATapDeclineItCannotRecord(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the module")
+	}
+	h := newWasmHost(t)
+	h.tap = func() string {
+		h.kvFails, h.blobs.quota = true, 0
+		return `{"status":"declined","decline_code":"insufficient_funds"}`
+	}
+	if exit, code := h.send("att-1", "payment.stripe_tap.authorize", map[string]any{"amount": 1250, "currency": "GBP"}); exit != 2 || code != "insufficient_funds" {
+		t.Errorf("exit %d %q, want the card's own decline", exit, code)
+	}
+	if e, _ := findTapAttempt(memKV(h.kv), "att-1"); e.State != "pending" {
+		t.Errorf("the end was recorded (%q), the test proves nothing", e.State)
+	}
 }

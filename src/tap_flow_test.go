@@ -41,7 +41,7 @@ func (b *fakeBroker) providerCall(provider, op string, body []byte) ([]byte, int
 	switch op {
 	case "session_status":
 		if len(b.statusAns) == 0 && b.statusRC == 0 {
-			return nil, -3 // not scripted
+			return []byte(`{"refunded_minor":0}`), 1 // not scripted: nothing refunded yet
 		}
 		b.calls = append(b.calls, "status")
 		if b.statusRC < 0 {
@@ -443,7 +443,7 @@ func TestTapManifest(t *testing.T) {
 		} `json:"hooks"`
 	}
 	_ = json.Unmarshal(raw, &m)
-	if m.Version != "1.14.2" || m.MinPOS != "0.36.3" {
+	if m.Version != "1.15.0" || m.MinPOS != "0.36.3" {
 		t.Fatalf("version %q min_pos %q", m.Version, m.MinPOS)
 	}
 	has := func(p string) bool {
@@ -472,8 +472,11 @@ func TestTapManifest(t *testing.T) {
 	if !found {
 		t.Fatal("no stripe_tap entry")
 	}
-	want := map[string]bool{"payment.stripe_tap.authorize": false, "payment.stripe_tap.requested": false, "payment.stripe_tap.refund": false}
+	want := map[string]bool{"payment.stripe.status": false, "payment.stripe_tap.authorize": false, "payment.stripe_tap.requested": false, "payment.stripe_tap.refund": false}
 	for _, h := range m.Hooks {
+		if h.Event == "payment.stripe_tap.status" {
+			t.Error("a tap entry keeps the broker's own status route (contract A)")
+		}
 		if _, ok := want[h.Event]; ok {
 			want[h.Event] = true
 		}

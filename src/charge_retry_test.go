@@ -46,7 +46,7 @@ const (
 	paidBody  = `{"id":"pi_1","status":"succeeded","amount":1250}`
 )
 
-func openAttempt(kv kvStore, id string) { putAttempt(kv, attemptEntry{ID: id, Ref: "pi_1"}) }
+func openAttempt(kv kvStore, id string) { _ = putAttempt(kv, attemptEntry{ID: id, Ref: "pi_1"}) }
 
 // App-connected (host credential) and own key, on a reader.
 func TestPayAgainLooksUpTheEarlierPaymentBeforeTheReader(t *testing.T) {

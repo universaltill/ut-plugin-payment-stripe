@@ -138,9 +138,24 @@ func (hostStorage) put(key string, v []byte) error {
 	kp, kl := ptrOf([]byte(key))
 	vp, vl := ptrOf(v)
 	if rc := storageSet(kp, kl, vp, vl); rc != 0 {
-		return fmt.Errorf("storage_set %q: host code %d", key, rc)
+		return fmt.Errorf("storage_set %q: %s", key, hostCode(rc, "storage"))
 	}
 	return nil
+}
+
+func (hostStorage) lookup(key string) (string, error) {
+	kp, kl := ptrOf([]byte(key))
+	v, n := readGrow(func(dst []byte) int32 {
+		dp, dc := ptrOf(dst)
+		return storageGet(kp, kl, dp, dc)
+	})
+	switch {
+	case n == -1:
+		return "", nil
+	case n < 0:
+		return "", fmt.Errorf("storage_get %q: %s", key, hostCode(n, "storage"))
+	}
+	return v, nil
 }
 
 func (hostStorage) get(key string) string {
@@ -196,7 +211,7 @@ func (hostBlobs) put(name string, b []byte) error {
 	np, nl := ptrOf([]byte(name))
 	h := blobPutOpen(np, nl)
 	if h < 0 {
-		return fmt.Errorf("blob_put_open %q: host code %d", name, h)
+		return fmt.Errorf("blob_put_open %q: %s", name, hostCode(h, "blob:own"))
 	}
 	if len(b) > 0 {
 		bp, bl := ptrOf(b)
@@ -217,7 +232,7 @@ func (hostBlobs) get(name string) ([]byte, bool, error) {
 		return nil, false, nil
 	}
 	if h < 0 {
-		return nil, false, fmt.Errorf("blob_get_open %q: host code %d", name, h)
+		return nil, false, fmt.Errorf("blob_get_open %q: %s", name, hostCode(h, "blob:own"))
 	}
 	var out []byte
 	buf := make([]byte, 16<<10)
@@ -389,6 +404,11 @@ func main() {
 		readersHook(ev.Payload)
 	}
 
+	// What happened to a payment (status.go): read only, always exit 0.
+	if strings.HasSuffix(ev.Type, ".status") {
+		statusMain(ev.Payload)
+	}
+
 	// Capability hooks (receipt, display, disputes, tipping, capture, release):
 	// read/act answers, never an authorize result (caps_hooks.go).
 	if kind := capHookKind(ev.Type); kind != "" {
@@ -467,6 +487,23 @@ func main() {
 // every reader is "unknown" (invalid_secret_key reason).
 func readersHook(p eventPayload) {
 	out := readersAnswerFor(p, setting("stripe_secret_key"), func(sk string) stripeAPI { return hostStripe{sk: sk} })
+	_, _ = os.Stdout.Write(append(out, '\n'))
+	os.Exit(approved)
+}
+
+// statusMain answers payment.stripe.status and exits 0. It works with the
+// preview off too: it is about every payment.
+func statusMain(p eventPayload) {
+	sk, mode, reason := resolveKey(p, setting("stripe_secret_key"))
+	if reason == "" && sk == "" {
+		reason = "no_secret_key"
+	}
+	var out []byte
+	if reason != "" {
+		out, _ = json.Marshal(verdict(verdictPending, reason))
+	} else {
+		out = statusAnswer(hostStripe{sk: sk}, pluginKV, realClock{}, p, mode, capsHooksEnabled(setting))
+	}
 	_, _ = os.Stdout.Write(append(out, '\n'))
 	os.Exit(approved)
 }

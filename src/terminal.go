@@ -171,7 +171,7 @@ func (c *terminalCharger) closed(out outcome) outcome {
 	if rec, _ := findAttempt(c.kv, c.requestID); rec.open() && !out.approved && out.reason != errOutcomeUnknown {
 		rec.Done = true
 		rec.Seq++
-		putAttempt(c.kv, rec)
+		_ = putAttempt(c.kv, rec) // still open then: the next try reads that it ended
 	}
 	return out
 }
@@ -200,7 +200,7 @@ func (c *terminalCharger) charge() outcome {
 	if c.hold {
 		// Lets the shop raise the hold later when the card allows it
 		// (docs.stripe.com/terminal/features/incremental-authorizations).
-		form += "&payment_method_options[card_present][request_incremental_authorization_support]=true"
+		form += "&payment_method_options[card_present][request_incremental_authorization_support]=true&metadata[ut_hold]=1"
 	}
 	if validReceiptEmail(c.receiptEmail) {
 		form += "&receipt_email=" + url.QueryEscape(c.receiptEmail)
@@ -226,12 +226,23 @@ func (c *terminalCharger) charge() outcome {
 		// Stripe replays a stored error for the same Idempotency-Key for
 		// 24 h; move on to a new key so a retry can succeed. An unprocessed
 		// card_present PaymentIntent can't be charged, so this is safe.
-		putAttempt(c.kv, attemptEntry{ID: c.requestID, Seq: rec.Seq + 1})
+		_ = putAttempt(c.kv, attemptEntry{ID: c.requestID, Seq: rec.Seq + 1})
 		return refused(firstNonEmpty(pi.Error.Code, "create_failed"))
 	}
 	rec.Ref, rec.Reader = pi.ID, c.readerID
 	rec.At = c.clk.now().Unix()
-	putAttempt(c.kv, rec)
+	if putAttempt(c.kv, rec) != nil {
+		// Without a record the next try could not find this payment, so it does
+		// not go to the reader. The same key may have given back the payment of
+		// an earlier try that a reader did show: it may be paid.
+		switch c.settle(pi.ID, false, false) {
+		case piPaid:
+			return c.paid(pi.ID)
+		case piCancelled:
+			return refused(declineStartFailed)
+		}
+		return refused(errOutcomeUnknown)
+	}
 
 	// 2. Tell the reader to collect + process the payment. One PaymentIntent is
 	// handed to a reader once, so its id is the key.
