@@ -56,10 +56,11 @@ type capWire struct {
 	cancelOnTap   bool  // the customer presses the reader's cancel button
 	failCapture   bool  // capture answers an api_error
 	failCancel    bool  // PaymentIntent cancel answers an api_error
-	noReceipt     bool  // the charge carries no EMV receipt block
-	refuseCap     bool  // capture answers a definite 4xx and changes nothing
-	captureAnyway bool  // single-message card: captured at once in spite of capture_method=manual
-	declineIncr   bool  // increment_authorization answers card_declined
+	keepOldTips   bool
+	noReceipt     bool // the charge carries no EMV receipt block
+	refuseCap     bool // capture answers a definite 4xx and changes nothing
+	captureAnyway bool // single-message card: captured at once in spite of capture_method=manual
+	declineIncr   bool // increment_authorization answers card_declined
 }
 
 func newCapWire(t *testing.T) (*capWire, *httptest.Server) {
@@ -263,36 +264,36 @@ func (w *capWire) handler(rw http.ResponseWriter, r *http.Request) {
 		}
 		w.locs[parts[3]] = form.Get("configuration_overrides")
 		send(200, map[string]any{"id": parts[3], "configuration_overrides": w.locs[parts[3]]})
+	case p == "/v1/terminal/configurations" && r.Method == "GET":
+		// docs: "retrieve the account default configuration", is_account_default=true
+		data := []any{}
+		if f, ok := w.cfgs["tmc_default"]; ok && form.Get("is_account_default") == "true" {
+			data = append(data, w.cfgJSON("tmc_default", f))
+		}
+		send(200, map[string]any{"object": "list", "data": data})
 	case p == "/v1/terminal/configurations" && r.Method == "POST":
 		w.n++
 		id := fmt.Sprintf("tmc_%d", w.n)
 		w.cfgs[id] = form
-		send(200, map[string]any{"id": id, "object": "terminal.configuration"})
+		send(200, w.cfgJSON(id, form))
 	case len(parts) == 4 && parts[1] == "terminal" && parts[2] == "configurations" && r.Method == "POST":
 		if _, ok := w.cfgs[parts[3]]; !ok {
 			apiErr(404, "resource_missing")
 			return
 		}
+		if w.keepOldTips { // a Configuration update that did not take
+			send(200, w.cfgJSON(parts[3], w.cfgs[parts[3]]))
+			return
+		}
 		w.cfgs[parts[3]] = form
-		send(200, map[string]any{"id": parts[3], "object": "terminal.configuration"})
+		send(200, w.cfgJSON(parts[3], form))
 	case len(parts) == 4 && parts[1] == "terminal" && parts[2] == "configurations" && r.Method == "GET":
 		f, ok := w.cfgs[parts[3]]
 		if !ok {
 			apiErr(404, "resource_missing")
 			return
 		}
-		tip := map[string]any{}
-		for _, cur := range []string{"gbp", "eur", "usd"} {
-			if ps := f["tipping["+cur+"][percentages][]"]; len(ps) > 0 {
-				var ints []int
-				for _, s := range ps {
-					n, _ := strconv.Atoi(s)
-					ints = append(ints, n)
-				}
-				tip[cur] = map[string]any{"percentages": ints}
-			}
-		}
-		send(200, map[string]any{"id": parts[3], "tipping": tip})
+		send(200, w.cfgJSON(parts[3], f))
 	case p == "/v1/refunds" && r.Method == "POST":
 		pi := w.pis[form.Get("payment_intent")]
 		if pi == nil || pi.Status != "succeeded" {
@@ -312,6 +313,35 @@ func (w *capWire) handler(rw http.ResponseWriter, r *http.Request) {
 	default:
 		apiErr(404, "unexpected_call")
 	}
+}
+
+// cfgJSON renders a Configuration from the form it was written with.
+func (w *capWire) cfgJSON(id string, f url.Values) map[string]any {
+	ints := func(vals []string) []int {
+		var out []int
+		for _, s := range vals {
+			n, _ := strconv.Atoi(s)
+			out = append(out, n)
+		}
+		return out
+	}
+	tip := map[string]any{}
+	for _, cur := range []string{"gbp", "eur", "usd"} {
+		c := map[string]any{}
+		if v := f["tipping["+cur+"][percentages][]"]; len(v) > 0 {
+			c["percentages"] = ints(v)
+		}
+		if v := f["tipping["+cur+"][fixed_amounts][]"]; len(v) > 0 {
+			c["fixed_amounts"] = ints(v)
+		}
+		if v := f["tipping["+cur+"][smart_tip_threshold]"]; len(v) > 0 {
+			c["smart_tip_threshold"] = ints(v)[0]
+		}
+		if len(c) > 0 {
+			tip[cur] = c
+		}
+	}
+	return map[string]any{"id": id, "object": "terminal.configuration", "tipping": tip}
 }
 
 func (w *capWire) readerJSON(id string, rd *capReader) map[string]any {

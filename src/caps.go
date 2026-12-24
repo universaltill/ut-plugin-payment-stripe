@@ -19,6 +19,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"strings"
 )
@@ -31,8 +32,10 @@ const (
 // processConfig is the extra form for process_payment_intent ("" = none).
 func (c *terminalCharger) processConfig() string {
 	var s string
-	if c.tipOff || c.hold {
+	if skip, base := c.tipBasis(); skip {
 		s += "&process_config[skip_tipping]=true"
+	} else if base > 0 {
+		s += fmt.Sprintf("&process_config[tipping][amount_eligible]=%d", base)
 	}
 	if c.customerCancel {
 		s += "&process_config[enable_customer_cancellation]=true"

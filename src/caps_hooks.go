@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -244,17 +243,34 @@ func cartForm(c *cartIn) (string, bool) {
 	return b.String(), true
 }
 
-// readerView is the part of a Terminal reader the display hook needs.
-func readerView(api stripeAPI, id string) (online bool, busy bool, loc string, reason string) {
+// readerNow is the part of a Terminal reader the hooks need.
+type readerNow struct {
+	online     bool
+	location   string
+	actionType string
+	running    bool // an action is in progress
+	body       []byte
+}
+
+// busy: an action is running that a new screen would disturb. A cart on display
+// is an action in progress too, but it is meant to be replaced.
+func (r readerNow) busy() bool { return r.running && r.actionType != actionDisplay }
+
+const actionDisplay = "set_reader_display"
+
+// readerView reads a reader. With a host mode a reader of the other mode is
+// refused (ADR-0260 s5).
+func readerView(api stripeAPI, id, hostMode string) (readerNow, string) {
 	body, status, ok := api.call("GET", "/v1/terminal/readers/"+id, "", "")
 	if !ok {
-		return false, false, "", "network_error"
+		return readerNow{}, "network_error"
 	}
 	if status != 200 {
-		return false, false, "", apiReason(status, body)
+		return readerNow{}, apiReason(status, body)
 	}
 	var r struct {
 		Status   string          `json:"status"`
+		Livemode *bool           `json:"livemode"`
 		Location json.RawMessage `json:"location"`
 		Action   *struct {
 			Type   string `json:"type"`
@@ -262,10 +278,17 @@ func readerView(api stripeAPI, id string) (online bool, busy bool, loc string, r
 		} `json:"action"`
 	}
 	if json.Unmarshal(body, &r) != nil {
-		return false, false, "", errStripe
+		return readerNow{}, errStripe
 	}
-	busy = r.Action != nil && r.Action.Type == "process_payment_intent" && r.Action.Status == "in_progress"
-	return r.Status == "online", busy, locationOf(r.Location), ""
+	if hostMode != "" && (r.Livemode == nil || !modeMatches(hostMode, *r.Livemode)) {
+		return readerNow{}, declineReaderModeMismatch
+	}
+	out := readerNow{online: r.Status == "online", location: locationOf(r.Location), body: body}
+	if r.Action != nil {
+		out.actionType = r.Action.Type
+		out.running = r.Action.Status == "" || r.Action.Status == "in_progress"
+	}
+	return out, ""
 }
 
 // displayAnswer: op "show" puts the cart on a smart reader's screen, op
@@ -288,13 +311,13 @@ func displayAnswer(api stripeAPI, p eventPayload) []byte {
 	default:
 		return hookFail("invalid_op", nil)
 	}
-	online, busy, _, reason := readerView(api, p.ReaderID)
+	rd, reason := readerView(api, p.ReaderID, p.HostMode)
 	switch {
 	case reason != "":
 		return hookFail(reason, nil)
-	case !online:
+	case !rd.online:
 		return hookFail("terminal_reader_offline", nil)
-	case busy:
+	case rd.busy():
 		return hookFail("reader_busy", nil)
 	}
 	path := "/v1/terminal/readers/" + p.ReaderID + "/set_reader_display"
@@ -359,163 +382,6 @@ func disputesAnswer(api stripeAPI, p eventPayload) []byte {
 	return hookOK(map[string]any{"disputes": rows})
 }
 
-// ---- on-reader tipping configuration -----------------------------------------------
-
-// parseTipPercents reads "10,15,20" (comma separated whole numbers); anything
-// that is not a list of integers yields nil.
-func parseTipPercents(s string) []int {
-	var out []int
-	for _, f := range strings.Split(s, ",") {
-		n, err := strconv.Atoi(strings.TrimSpace(f))
-		if err != nil {
-			return nil
-		}
-		out = append(out, n)
-	}
-	return out
-}
-
-// validTipPercents: exactly three distinct whole percentages 1..100 (Stripe's
-// reader shows three suggestions).
-func validTipPercents(p []int) bool {
-	if len(p) != 3 {
-		return false
-	}
-	seen := map[int]bool{}
-	for _, n := range p {
-		if n < 1 || n > 100 || seen[n] {
-			return false
-		}
-		seen[n] = true
-	}
-	return true
-}
-
-func tipForm(cur string, pct []int) string {
-	var parts []string
-	for _, n := range pct {
-		parts = append(parts, fmt.Sprintf("tipping[%s][percentages][]=%d", cur, n))
-	}
-	return strings.Join(parts, "&")
-}
-
-// locationConfig returns the reader's location id and the configuration
-// assigned to it ("" = none), via GET reader and GET location.
-func locationConfig(api stripeAPI, readerID string) (loc, cfg, reason string) {
-	_, _, loc, reason = readerView(api, readerID)
-	if reason != "" {
-		return "", "", reason
-	}
-	if !locationIDRe.MatchString(loc) {
-		return "", "", "no_location"
-	}
-	body, status, ok := api.call("GET", "/v1/terminal/locations/"+loc, "", "")
-	if !ok {
-		return "", "", "network_error"
-	}
-	if status != 200 {
-		return "", "", apiReason(status, body)
-	}
-	var l struct {
-		Override json.RawMessage `json:"configuration_overrides"`
-	}
-	if json.Unmarshal(body, &l) != nil {
-		return "", "", errStripe
-	}
-	cfg = locationOf(l.Override) // an id string, or an expanded object
-	if cfg != "" && !configIDRe.MatchString(cfg) {
-		return "", "", errStripe
-	}
-	return loc, cfg, ""
-}
-
-// tippingAnswer: op "status" reads the tip percentages configured for the
-// reader's location in one currency (read-only); op "apply" sets three tip
-// percentages: it UPDATES the configuration already assigned to the location
-// (so a splash screen or offline settings set there are untouched), and only
-// when there is none creates one and assigns it. Changes reach readers within
-// minutes (docs: up to 10). The account default configuration is never touched.
-func tippingAnswer(api stripeAPI, p eventPayload, percents []int, currency string) []byte {
-	cur := strings.ToLower(strings.TrimSpace(currency))
-	if !validReaderID(p.ReaderID) {
-		return hookFail(declineInvalidReader, nil)
-	}
-	if !currencyCodeRe.MatchString(cur) {
-		return hookFail("currency_required", nil)
-	}
-	switch p.Op {
-	case "status":
-		_, cfg, reason := locationConfig(api, p.ReaderID)
-		if reason != "" {
-			return hookFail(reason, nil)
-		}
-		if cfg == "" {
-			return hookOK(map[string]any{"configured": false, "scope": "location"})
-		}
-		body, status, ok := api.call("GET", "/v1/terminal/configurations/"+cfg, "", "")
-		if !ok {
-			return hookFail("network_error", nil)
-		}
-		if status != 200 {
-			return hookFail(apiReason(status, body), nil)
-		}
-		var c struct {
-			Tipping map[string]struct {
-				Percentages []int `json:"percentages"`
-			} `json:"tipping"`
-		}
-		_ = json.Unmarshal(body, &c)
-		pc := c.Tipping[cur].Percentages
-		if len(pc) == 0 {
-			return hookOK(map[string]any{"configured": false, "scope": "location"})
-		}
-		return hookOK(map[string]any{"configured": true, "scope": "location", "percentages": pc})
-	case "apply":
-		if len(p.TipPercents) > 0 {
-			percents = p.TipPercents
-		}
-		if !validTipPercents(percents) {
-			return hookFail("invalid_tip_percents", nil)
-		}
-		loc, cfg, reason := locationConfig(api, p.ReaderID)
-		if reason != "" {
-			return hookFail(reason, nil)
-		}
-		form := tipForm(cur, percents)
-		if cfg != "" {
-			body, status, ok := api.call("POST", "/v1/terminal/configurations/"+cfg, form, "")
-			if !ok {
-				return hookFail("network_error", nil)
-			}
-			if status != 200 {
-				return hookFail(apiReason(status, body), nil)
-			}
-			return hookOK(map[string]any{"created": false})
-		}
-		key := fmt.Sprintf("ut-tipcfg-%s-%s-%d-%d-%d", loc, cur, percents[0], percents[1], percents[2])
-		body, status, ok := api.call("POST", "/v1/terminal/configurations", form, key)
-		if !ok {
-			return hookFail("network_error", nil)
-		}
-		var created struct {
-			ID string `json:"id"`
-		}
-		_ = json.Unmarshal(body, &created)
-		if status != 200 || !configIDRe.MatchString(created.ID) {
-			return hookFail(apiReason(status, body), nil)
-		}
-		body, status, ok = api.call("POST", "/v1/terminal/locations/"+loc, "configuration_overrides="+created.ID, "")
-		if !ok {
-			return hookFail("network_error", nil)
-		}
-		if status != 200 {
-			return hookFail(apiReason(status, body), nil)
-		}
-		return hookOK(map[string]any{"created": true})
-	}
-	return hookFail("invalid_op", nil)
-}
-
 // ---- routing ---------------------------------------------------------------------------
 
 // Capability hook kinds: the last segment of the event type
@@ -531,7 +397,6 @@ const (
 	hookIncr     = "increment"
 
 	captureManual = "manual"
-	tipModeOff    = "off"
 )
 
 // capHookKind returns the kind for payment.stripe.<kind> events, else "".

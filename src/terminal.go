@@ -80,6 +80,8 @@ type terminalCharger struct {
 	// Capabilities (caps.go). All off by default: the legacy behaviour.
 	manual         bool   // capture_method=manual, captured inside the call after authorisation
 	tipOff         bool   // process_config[skip_tipping]=true: never show the reader's tip screen
+	tillTip        bool   // the amount already includes a tip taken on the till: no second tip screen
+	tipEligible    *int64 // process_config[tipping][amount_eligible]; nil = the whole amount
 	customerCancel bool   // process_config[enable_customer_cancellation]=true
 	receiptEmail   string // PaymentIntent receipt_email (validated; never logged)
 	slip           bool   // read the card lines back for the printed receipt
