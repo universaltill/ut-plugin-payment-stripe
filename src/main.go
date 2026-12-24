@@ -530,7 +530,7 @@ func cancelMain(p eventPayload) {
 	if reason == "" {
 		api = hostStripe{sk: sk}
 	}
-	out := cancelAnswer(api, pluginKV, time.Now(), p)
+	out := cancelAnswer(api, pluginKV, p)
 	if reason != "" && answerOK(out) {
 		out = hookFail(reason, nil)
 	}

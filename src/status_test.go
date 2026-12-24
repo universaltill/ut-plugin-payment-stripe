@@ -396,3 +396,24 @@ func TestTheBuiltPluginTakesNoValueForNoRecord(t *testing.T) {
 		t.Errorf("%s", h.answer)
 	}
 }
+
+// Only "not granted" (-2) means that no fallback blob can exist. Any other
+// refusal may hide the newer value.
+func TestTheBuiltPluginTellsNotGrantedFromABrokenBlob(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the module")
+	}
+	h := newWasmHost(t)
+	h.settings["stripe_secret_key"] = "sk_live_x"
+	for rc, want := range map[int32]string{-2: `"outcome":"approved"`, -3: `"error":"record_unreadable"`, -6: `"error":"record_unreadable"`} {
+		clear(h.kv)
+		openAttempt(memKV(h.kv), "att-1")
+		h.blobRC = rc
+		h.charges = &oneStripe{answers: map[string]oneAnswer{getPI: {200, paidBodyFull}}}
+		h.send("ask-1", "payment.stripe.status", map[string]any{"op": "status", "kind": "authorize", "authorize_request_id": "att-1", "amount": 1250, "currency": "GBP"})
+		if !strings.Contains(h.answer, want) {
+			t.Errorf("blob_get_open %d: %s", rc, h.answer)
+		}
+	}
+	h.blobRC = 0
+}

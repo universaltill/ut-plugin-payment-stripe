@@ -78,6 +78,7 @@ type terminalCharger struct {
 	hostMode  string // "test"/"live" when the credential is host-supplied (ADR-0260): the reader must match
 	requestID string // the till's authorize event id; "" on an older till
 	storeID   string // the till's shop id, for metadata ut_store; "" when not sent
+	seq       int    // the try of this request (attemptEntry.Seq), set by charge
 	amount    int64
 	start     time.Time
 
@@ -206,6 +207,7 @@ func (c *terminalCharger) charge() outcome {
 	}
 	rec, _ := findAttempt(c.kv, c.requestID)
 	rec = attemptEntry{ID: c.requestID, Seq: rec.Seq}
+	c.seq = rec.Seq
 
 	// 1. Create a card_present PaymentIntent (auto-captured on success).
 	idem := ""
@@ -268,7 +270,7 @@ func (c *terminalCharger) charge() outcome {
 	}
 
 	// A cancel that came before the payment was stored: it never reaches the reader.
-	if cancelAsked(c.kv, c.requestID, c.start) {
+	if cancelAsked(c.kv, c.requestID, c.seq) {
 		return c.stop(pi.ID, false)
 	}
 
@@ -315,7 +317,7 @@ func (c *terminalCharger) charge() outcome {
 		case piCancelled:
 			return ended(declineCancelled)
 		}
-		if cancelAsked(c.kv, c.requestID, c.start) {
+		if cancelAsked(c.kv, c.requestID, c.seq) {
 			return c.stop(pi.ID, true)
 		}
 		if declined != "" && st == "requires_payment_method" && c.readerActionFailed() {
