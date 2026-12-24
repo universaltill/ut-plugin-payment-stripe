@@ -322,6 +322,11 @@ func displayAnswer(api stripeAPI, p eventPayload) []byte {
 	}
 	path := "/v1/terminal/readers/" + p.ReaderID + "/set_reader_display"
 	if p.Op == "clear" {
+		// cancel_action stops whatever is on the reader, a payment that starts
+		// this moment too: send it only when a basket is showing.
+		if !rd.running || rd.actionType != actionDisplay {
+			return hookOK(nil)
+		}
 		path = "/v1/terminal/readers/" + p.ReaderID + "/cancel_action"
 	}
 	return posted(api.call("POST", path, form, ""))

@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 )
 
 const (
@@ -71,10 +72,16 @@ func validReceiptEmail(e string) bool {
 	return local != "" && strings.Contains(domain, ".") && !strings.HasPrefix(domain, ".") && !strings.HasSuffix(domain, ".")
 }
 
+// captureRetryUntil leaves room for the release and its read back before
+// hardDeadline.
+const captureRetryUntil = hardDeadline - 3*time.Second
+
 // captureHeld captures a PaymentIntent the reader authorised (manual capture).
-// done=true carries the final verdict. A capture that fails releases the hold
-// (cancel) and only then declines capture_failed; if the release cannot be
-// shown, the verdict is outcome_unknown, never a guessed decline.
+// done=true carries the final verdict. An answer that settles nothing (lost,
+// 5xx, 409, 429) is tried again until captureRetryUntil. A capture that still
+// failed releases the hold (cancel) and only then declines capture_failed; if
+// the release cannot be shown, the verdict is outcome_unknown, never a guessed
+// decline.
 func (c *terminalCharger) captureHeld(pi string) (outcome, bool) {
 	// No call starts after hardDeadline (the host gate kills the call at
 	// 30 s): a spent budget is outcome_unknown, and the retry reads the
@@ -84,33 +91,48 @@ func (c *terminalCharger) captureHeld(pi string) (outcome, bool) {
 		return unknown, true
 	}
 	switch c.status(pi) {
-	case "succeeded":
+	case statusCaptured:
 		return c.approvedOutcome(pi), true
-	case "requires_capture":
+	case statusHeld:
 	default:
 		return unknown, true
 	}
-	if !c.inBudget() {
+	key, try := "ut-cap-"+pi, 1
+	for {
+		if !c.inBudget() {
+			return unknown, true
+		}
+		_, status, ok := c.api.call("POST", "/v1/payment_intents/"+url.PathEscape(pi)+"/capture", "", key)
+		if !c.inBudget() {
+			return unknown, true
+		}
+		st := c.status(pi)
+		if st == statusCaptured {
+			return c.approvedOutcome(pi), true
+		}
+		if st == statusCanceled || !indeterminate(status, ok) || c.elapsed()+pollInterval >= captureRetryUntil {
+			break
+		}
+		if ok && status >= 500 {
+			// Stripe replays a stored 5xx for the same key. A new key is safe:
+			// a PaymentIntent can be captured only once.
+			try++
+			key = fmt.Sprintf("ut-cap-%s-%d", pi, try)
+		}
+		c.clk.sleep(pollInterval)
+	}
+	if c.lastStatus != statusHeld || !c.inBudget() {
 		return unknown, true
 	}
-	c.api.call("POST", "/v1/payment_intents/"+url.PathEscape(pi)+"/capture", "", "ut-cap-"+pi)
+	c.api.call("POST", "/v1/payment_intents/"+url.PathEscape(pi)+"/cancel", "", "")
 	if !c.inBudget() {
 		return unknown, true
 	}
 	switch c.status(pi) {
-	case "succeeded":
+	case statusCanceled:
+		return refused(declineCaptureFailed), true
+	case statusCaptured: // an earlier try went through after all
 		return c.approvedOutcome(pi), true
-	case "requires_capture":
-		if !c.inBudget() {
-			return unknown, true
-		}
-		c.api.call("POST", "/v1/payment_intents/"+url.PathEscape(pi)+"/cancel", "", "")
-		if !c.inBudget() {
-			return unknown, true
-		}
-		if c.status(pi) == "canceled" {
-			return refused(declineCaptureFailed), true
-		}
 	}
 	return unknown, true
 }

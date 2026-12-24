@@ -438,3 +438,16 @@ func TestReversalOfAHoldWithoutAnAnswerIsUnknown(t *testing.T) {
 		t.Fatalf("reason %q", reason)
 	}
 }
+
+// Stripe's documented expiry codes (docs.stripe.com/error-codes): the hold has
+// ended even while the PaymentIntent still reads requires_capture.
+func TestCaptureOfAnExpiredHoldIsNeverStillHeld(t *testing.T) {
+	for _, code := range []string{"charge_expired_for_capture", "capture_charge_authorization_expired"} {
+		w, api := hookWorld(t)
+		paidPI(t, w, "manual")
+		w.expired = code
+		if m := answerMap(t, captureAnswer(api, eventPayload{TransactionRef: "pi_9", Amount: 1250})); m["error"] != "hold_gone" {
+			t.Errorf("%s: %v", code, m)
+		}
+	}
+}

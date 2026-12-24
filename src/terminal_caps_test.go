@@ -238,3 +238,79 @@ func TestCustomerCancelOfAnotherPaymentIsIgnored(t *testing.T) {
 		t.Fatal("our payment was cancelled")
 	}
 }
+
+// One PaymentIntent goes to a reader once, under its own key: a lost answer
+// can then be repeated without a second prompt.
+func TestEachPaymentIsHandedToTheReaderOnceUnderItsOwnKey(t *testing.T) {
+	w, c := capWorld(t, nil)
+	w.noTap = true
+	if out := c.run(); out.approved {
+		t.Fatalf("%+v", out)
+	}
+	c.start = c.clk.now() // the cashier taps Pay again: the first payment is settled, a second one starts
+	w.noTap = false
+	if out := c.run(); !out.approved || out.authCode != "pi_2" {
+		t.Fatalf("%+v", out)
+	}
+	c.start = c.clk.now() // and once more: already paid, nothing goes to the reader
+	if out := c.run(); !out.approved || out.authCode != "pi_2" {
+		t.Fatalf("%+v", out)
+	}
+	var got []string
+	for _, r := range w.reqs {
+		if strings.HasSuffix(r.path, "/process_payment_intent") {
+			got = append(got, r.form.Get("payment_intent")+" "+r.idem)
+		}
+	}
+	if len(got) != 2 || got[0] != "pi_1 ut-proc-pi_1" || got[1] != "pi_2 ut-proc-pi_2" {
+		t.Fatalf("handed over: %q", got)
+	}
+}
+
+// 409, 429, 5xx and a lost answer say nothing about the card: the capture is
+// tried again before the customer's payment is given up.
+func TestManualCaptureTriesAgainInsideTheBudget(t *testing.T) {
+	for _, fails := range [][]int{{409}, {429}, {500}, {500, 409, 503}} {
+		w, c := capWorld(t, func(c *terminalCharger) { c.manual = true })
+		w.capFails = fails
+		out := c.run()
+		if !out.approved || w.pis["pi_1"].Status != "succeeded" || w.count("POST", "/v1/payment_intents/pi_1/cancel") != 0 {
+			t.Errorf("%v: %+v, PaymentIntent %s", fails, out, w.pis["pi_1"].Status)
+		}
+	}
+	// Stripe replays a stored 500 for the same key: the next try needs its own.
+	w, c := capWorld(t, func(c *terminalCharger) { c.manual = true })
+	w.capFails = []int{500}
+	c.run()
+	var keys []string
+	for _, r := range w.reqs {
+		if strings.HasSuffix(r.path, "/capture") {
+			keys = append(keys, r.idem)
+		}
+	}
+	if len(keys) != 2 || keys[0] == keys[1] {
+		t.Fatalf("keys %q", keys)
+	}
+	// A definite refusal is not repeated.
+	w, c = capWorld(t, func(c *terminalCharger) { c.manual = true })
+	w.refuseCap = true
+	if out := c.run(); out.reason != "capture_failed" || w.count("POST", "/capture") != 1 {
+		t.Fatalf("%+v, %d captures", out, w.count("POST", "/capture"))
+	}
+}
+
+// Stripe answered 5xx with an error body, but the reader may show our payment.
+func TestReaderPromptIsStoppedAfterAStripe5xx(t *testing.T) {
+	w, c := capWorld(t, nil)
+	w.procFail = 500
+	out := c.run()
+	if out.approved || w.pis["pi_1"].Status != "canceled" || w.count("POST", "/cancel_action") != 1 {
+		t.Fatalf("%+v, PaymentIntent %s, cancel_action %d", out, w.pis["pi_1"].Status, w.count("POST", "/cancel_action"))
+	}
+	// A definite refusal: the reader may be busy with another till's payment.
+	w, c = capWorld(t, nil)
+	w.procFail = 400
+	if c.run(); w.count("POST", "/cancel_action") != 0 {
+		t.Fatal("cancel_action after a definite refusal")
+	}
+}

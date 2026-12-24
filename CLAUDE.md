@@ -57,7 +57,8 @@ tested against fakes that enforce the real host caps (`refundlink_test.go`).
 - Money rules: read the PaymentIntent before a capture/release/increment and refuse there; send the event id in the idempotency key; judge by reading back. `still_held`/`hold_gone` only when Stripe's state shows it. No answer, 5xx, 409 or 429 = `outcome_unknown`. A capture needs an explicit amount and never exceeds the hold (Stripe would authorise more).
 - A `hold` that cannot be kept (preview off, Tap to Pay, no reader) is refused before any Stripe call; it never becomes a charge. A payment in `requires_capture` is never reported as paid.
 - Optional reads after an approval (card lines, hold end) stop at `detailBudget` and never change the verdict.
-- `.display` and `.inputs` never replace a running payment. A reader showing a basket is `ready`.
+- `.display` and `.inputs` never replace a running payment; `clear` sends `cancel_action` only when a basket is showing.
+- `captureHeld` repeats a capture after a lost answer, 5xx, 409 or 429 until `captureRetryUntil`, with a new key after a 5xx. A reader showing a basket is `ready`.
 - Do not declare `.status`, `config.hold` or `config.tip_eligible_amount` while dark (reasons in the matrix).
 - Never: offline mode, a country limit in this manifest, commission, storing disputes/receipts/answers, logging a ref or email.
 

@@ -129,6 +129,17 @@ func indeterminate(status int, ok bool) bool {
 	return !ok || status >= 500 || status == 409 || status == 429
 }
 
+// holdExpired: Stripe says the authorization has ended
+// (docs.stripe.com/error-codes, read 2026-12-24). The PaymentIntent may still
+// read requires_capture for a while.
+func holdExpired(body []byte) bool {
+	switch apiReason(400, body) {
+	case "charge_expired_for_capture", "capture_charge_authorization_expired":
+		return true
+	}
+	return false
+}
+
 // captureAnswer takes p.Amount (required, minor units) out of a hold; the rest
 // is released. It never cancels the hold and never takes more than is held.
 func captureAnswer(api stripeAPI, p eventPayload) []byte {
@@ -164,7 +175,7 @@ func captureAnswer(api stripeAPI, p eventPayload) []byte {
 		return hookFail(errOutcomeUnknown, nil)
 	case i.Status == statusCaptured:
 		return hookOK(map[string]any{"status": i.Status, "captured_amount": i.Received})
-	case i.Status == statusCanceled:
+	case i.Status == statusCanceled, i.Status == statusHeld && ok && status < 500 && holdExpired(body):
 		return hookFail(errHoldGone, map[string]any{"status": i.Status})
 	case i.Status == statusHeld && status >= 400 && !indeterminate(status, ok):
 		return stillHeld(i, apiReason(status, body))

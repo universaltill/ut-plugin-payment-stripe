@@ -84,7 +84,10 @@ off: `not_enabled`, with no Stripe call. Amounts are integer minor units.
 1. A run against a Stripe test account with a simulated reader (ut-docs#7081) for every dark row.
 2. In `manifest.json`, the card entry's `config`: `"hold": true` and `"tip_eligible_amount": true`. They are left
    out now on purpose: a till that knows them would offer holds that this plugin still refuses.
-3. The preview setting on, per shop or by default, in a reviewed release.
+3. **`.status` first** (contract A, ut-docs PR 8775), before the preview is switched on for holds. Stripe stores a 500 for
+   the same idempotency key for at least 24 hours. A `.capture` that met one stays `outcome_unknown` under that request
+   id for as long, and only `.status` or a manager can settle it sooner.
+4. The preview setting on, per shop or by default, in a reviewed release.
 
 ## Not verified
 

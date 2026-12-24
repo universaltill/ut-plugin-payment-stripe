@@ -103,3 +103,11 @@ func TestSlipFollowsThePreviewSwitch(t *testing.T) {
 		t.Fatal("dark: they are not")
 	}
 }
+
+func TestLast4IsExactlyFourDigits(t *testing.T) {
+	for in, want := range map[string]bool{"4242": true, "": false, "424": false, "42424": false, "4242424242424242": false, "42a2": false} {
+		if isLast4(in) != want {
+			t.Errorf("isLast4(%q) = %v", in, !want)
+		}
+	}
+}

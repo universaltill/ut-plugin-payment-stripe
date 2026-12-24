@@ -57,11 +57,15 @@ type capWire struct {
 	failCapture   bool  // capture answers an api_error
 	failCancel    bool  // PaymentIntent cancel answers an api_error
 	keepOldTips   bool
-	noReceipt     bool // the charge carries no EMV receipt block
-	refuseRel     bool // cancel answers a definite 4xx and changes nothing
-	refuseCap     bool // capture answers a definite 4xx and changes nothing
-	captureAnyway bool // single-message card: captured at once in spite of capture_method=manual
-	declineIncr   bool // increment_authorization answers card_declined
+	noReceipt     bool   // the charge carries no EMV receipt block
+	refuseRel     bool   // cancel answers a definite 4xx and changes nothing
+	capFails      []int  // HTTP statuses the next captures answer with, nothing captured
+	expired       string // capture answers this expiry code; the hold still reads requires_capture
+	noTap         bool   // nobody presents a card
+	procFail      int    // process_payment_intent shows the prompt but answers this status
+	refuseCap     bool   // capture answers a definite 4xx and changes nothing
+	captureAnyway bool   // single-message card: captured at once in spite of capture_method=manual
+	declineIncr   bool   // increment_authorization answers card_declined
 }
 
 func newCapWire(t *testing.T) (*capWire, *httptest.Server) {
@@ -185,8 +189,18 @@ func (w *capWire) handler(rw http.ResponseWriter, r *http.Request) {
 		send(200, w.piJSON(pi, false))
 	case len(parts) == 4 && parts[1] == "payment_intents" && parts[3] == "capture":
 		pi := w.pis[parts[2]]
+		if len(w.capFails) > 0 {
+			st := w.capFails[0]
+			w.capFails = w.capFails[1:]
+			apiErr(st, "try_again")
+			return
+		}
+		if w.expired != "" {
+			apiErr(400, w.expired)
+			return
+		}
 		if w.refuseCap {
-			apiErr(400, "charge_expired_for_capture")
+			apiErr(400, "amount_too_small")
 			return
 		}
 		if pi == nil || w.failCapture {
@@ -382,6 +396,10 @@ func (w *capWire) readerAction(id, op string, form url.Values, send func(int, an
 		rd.ProcessCfg = form
 		rd.Action = map[string]any{"type": "process_payment_intent", "status": "in_progress",
 			"process_payment_intent": map[string]any{"payment_intent": pi.ID}}
+		if w.procFail != 0 {
+			apiErr(w.procFail, "api_error")
+			return
+		}
 		send(200, w.readerJSON(id, rd))
 	case "set_reader_display":
 		if busy {
@@ -423,6 +441,10 @@ func (w *capWire) readerAction(id, op string, form url.Values, send func(int, an
 
 // present simulates the simulated reader's tap (test helper, documented).
 func (w *capWire) present(id string, send func(int, any), apiErr func(int, string)) {
+	if w.noTap {
+		send(200, map[string]any{})
+		return
+	}
 	rd := w.readers[id]
 	if rd == nil || rd.Action == nil || rd.Action["type"] != "process_payment_intent" {
 		apiErr(400, "terminal_reader_invalid_state")

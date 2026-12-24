@@ -208,7 +208,7 @@ func (c *terminalCharger) run() outcome {
 
 	// 2. Tell the reader to collect + process the payment. One PaymentIntent is
 	// handed to a reader once, so its id is the key.
-	body, _, ok = c.api.call("POST", "/v1/terminal/readers/"+c.readerID+"/process_payment_intent", "payment_intent="+pi.ID+c.processConfig(), "ut-proc-"+pi.ID)
+	body, status, ok = c.api.call("POST", "/v1/terminal/readers/"+c.readerID+"/process_payment_intent", "payment_intent="+pi.ID+c.processConfig(), "ut-proc-"+pi.ID)
 	var rd struct {
 		Error stripeError `json:"error"`
 	}
@@ -220,8 +220,9 @@ func (c *terminalCharger) run() outcome {
 		// nothing collects it later. A definite refusal means this reader is
 		// not showing our payment — never cancel_action whatever it is doing.
 		// terminal_reader_timeout is Stripe's documented false negative: the
-		// reader may have the payment, so stop its prompt too.
-		switch c.settle(pi.ID, false, !ok || rd.Error.Code == "terminal_reader_timeout") {
+		// reader may have the payment, so stop its prompt too. The same goes
+		// for a 5xx, whatever its body says.
+		switch c.settle(pi.ID, false, !ok || status >= 500 || rd.Error.Code == "terminal_reader_timeout") {
 		case piPaid:
 			return c.paid(pi.ID)
 		case piCancelled:

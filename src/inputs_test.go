@@ -177,3 +177,24 @@ func TestReaderShowingACartIsReady(t *testing.T) {
 		t.Fatalf("%+v", s)
 	}
 }
+
+// cancel_action stops whatever is on the reader. With no basket showing there
+// is nothing to clear, and a payment that is just starting must survive.
+func TestDisplayClearOnlyWhenABasketIsShowing(t *testing.T) {
+	w, api := hookWorld(t)
+	clr := eventPayload{Op: "clear", ReaderID: "tmr_1"}
+	for name, a := range map[string]map[string]any{
+		"nothing":            nil,
+		"a finished payment": {"type": "process_payment_intent", "status": "succeeded"},
+		"a finished basket":  {"type": "set_reader_display", "status": "succeeded"},
+	} {
+		w.readers["tmr_1"].Action = a
+		if m := answerMap(t, displayAnswer(api, clr)); m["ok"] != true || w.count("POST", "") != 0 {
+			t.Errorf("%s: %v, %d calls sent", name, m, w.count("POST", ""))
+		}
+	}
+	w.readers["tmr_1"].Action = map[string]any{"type": "set_reader_display", "status": "in_progress"}
+	if m := answerMap(t, displayAnswer(api, clr)); m["ok"] != true || w.count("POST", "/cancel_action") != 1 {
+		t.Errorf("basket: %v", m)
+	}
+}
