@@ -120,14 +120,17 @@ Rules:
   sent. The till may offer the refund again after either.
 - A refund that Stripe answered with a 500 without making it stays unknown for as long
   as Stripe keeps that answer (at least 24 hours).
-- Versions before v1.14.1 did not mark their refunds. For about a month after the
-  update, an unmarked refund of the same amount on the same payment (also one made in
+- Versions before v1.14.1 did not mark their refunds. An unmarked refund of the same amount on the same payment (also one made in
   the Dashboard) may be the one that was asked for, so the plugin answers
-  `outcome_unknown` and sends nothing. Settle it as in step 2, and make a further
-  refund of that amount in the Stripe Dashboard. Later such refunds are ignored.
-- Tap to Pay on iPhone goes through the cloud, which gives a total and no list. If that
-  total cannot be read, an older open refund cannot be settled in step 3 and the new
-  one is sent: check the Dashboard first.
+  `outcome_unknown` and sends nothing. This applies only to a refund made before the
+  update, or up to a day after it, and only for 3 days after that refund was made.
+  Then it is ignored and Refund works again. If a refund was left unknown before the
+  update and is more than 3 days old, check the Dashboard before you repeat it.
+- Tap to Pay on iPhone goes through the cloud, which gives a total and no list. If an
+  older refund of the payment is open and the total cannot be read, the plugin sends
+  nothing (`refund_not_sent`): try again later. If the total could not be read when the
+  older refund was sent, step 3 cannot settle it and the new one is sent: check the
+  Dashboard first.
 
 ## Reader per call and reader state (v1.9.0, ut-docs#6566)
 

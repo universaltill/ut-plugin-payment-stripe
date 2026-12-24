@@ -334,8 +334,7 @@ func TestRefundThatCannotBeWrittenDownIsNotSent(t *testing.T) {
 // Nothing is sent, and the sale is not unlocked.
 func TestUnreadableRecordIsUnknownAndSendsNothing(t *testing.T) {
 	for name, set := range map[string]func(kv memKV, b *fakeBlobs){
-		"blob store":            func(_ memKV, b *fakeBlobs) { b.deny = true },
-		"the list from v1.14.1": func(kv memKV, _ *fakeBlobs) { kv["refunds_open"] = "{broken" },
+		"blob store": func(_ memKV, b *fakeBlobs) { b.deny = true },
 		"open, then not readable": func(kv memKV, b *fakeBlobs) {
 			refundBook{kv: kv, blobs: b}.begin(openRefund{ID: "evt-1"})
 			b.deny = true
@@ -394,15 +393,33 @@ func TestOpenRefundsDoNotPushEachOtherOut(t *testing.T) {
 	}
 }
 
-// The record could not be deleted after a clear refusal: unknown is the safe
-// word, and the next try asks Stripe.
-func TestRecordThatStaysKeepsTheRefundOpen(t *testing.T) {
-	api, kv, blobs := newLedger(map[string]int64{"pi_A": 100}), memKV{}, newFakeBlobs()
+// The record is marked as settled before it is deleted, so one that stays is
+// neither open nor taken for a later refund.
+func TestASettledRecordThatCannotBeDeletedIsNotOpen(t *testing.T) {
+	kv, blobs := memKV{}, newFakeBlobs()
 	blobs.denyDel = true
 	book := refundBook{kv: kv, blobs: blobs}
-	_, reason := refundSale(api, kv, linkStore{blobs: blobs}, partialRefund("evt-1"))
-	if got := book.decline("evt-1", reason); reason != "refund_denied" || got != "outcome_unknown" {
-		t.Fatalf("%q, told %q", reason, got)
+	links := linkStore{blobs: blobs}
+	api := newLedger(map[string]int64{"pi_A": 100})
+	_, reason := refundSale(api, kv, links, partialRefund("evt-0"))
+	if got := book.decline("evt-0", reason); got != "refund_denied" {
+		t.Errorf("refused: %q, told %q", reason, got)
+	}
+	api = newLedger(map[string]int64{"pi_A": 1250})
+	id := "evt-3"
+	b := &cloudBroker{made: map[string]bool{}, key: func() string { return id }}
+	for _, next := range []string{"evt-1", "evt-2"} { // two equal refunds, both meant
+		if _, reason := refundSale(api, kv, links, partialRefund(next)); reason != "" {
+			t.Errorf("%s: %q", next, reason)
+		}
+	}
+	for _, id = range []string{"evt-3", "evt-4"} {
+		if _, reason := tapRefund(b, book, partialRefund(id)); reason != "" {
+			t.Errorf("%s: %q", id, reason)
+		}
+	}
+	if api.refunded["pi_A"] != 1000 || b.paid != 1000 {
+		t.Errorf("paid %d and %d of 1000", api.refunded["pi_A"], b.paid)
 	}
 }
 
@@ -429,7 +446,7 @@ func TestBrokerHostRefusals(t *testing.T) {
 		b.refundRC = c.rc
 		book := newBook()
 		if c.earlier {
-			book.begin(openRefund{ID: "evt-1"})
+			book.write(openRefund{ID: "evt-1", Broker: true, Sent: true})
 		}
 		if _, reason := tapRefund(b, book, partialRefund("evt-1")); reason != c.want {
 			t.Errorf("host code %d, earlier %v: %q, want %q", c.rc, c.earlier, reason, c.want)
@@ -470,11 +487,11 @@ func TestDashboardRefundDoesNotLockTheSale(t *testing.T) {
 		created, tried int64
 		locked         bool
 	}{
-		"before the upgrade, recent":              {upgraded - 5*day, upgraded + 3600, true},
-		"clock differs a little":                  {upgraded + 3600, upgraded + 7200, true},
-		"a month before":                          {upgraded - 31*day, upgraded + 3600, false},
-		"after the upgrade":                       {upgraded + 3*day, upgraded + 4*day, false},
-		"before the upgrade, tried a month later": {upgraded - 5*day, upgraded + 40*day, false},
+		"before the upgrade, recent":             {upgraded - 2*day, upgraded + 3600, true},
+		"more than 3 days before":                {upgraded - 4*day, upgraded + 3600, false},
+		"clock differs a little":                 {upgraded + 3600, upgraded + 7200, true},
+		"after the upgrade":                      {upgraded + 3*day, upgraded + 4*day, false},
+		"before the upgrade, tried a week later": {upgraded - 2*day, upgraded + 7*day, false},
 	} {
 		api := newLedger(map[string]int64{"pi_A": 1250, "pi_Z": 100})
 		kv, links := memKV{}, linkStore{blobs: newFakeBlobs()}
@@ -498,7 +515,7 @@ func TestDashboardRefundDoesNotLockTheSale(t *testing.T) {
 	}
 }
 
-// The extra question before a first refund ends a month after the upgrade, and
+// The extra question before a first refund ends days after the upgrade, and
 // a wrong key is still a plain refusal.
 func TestFirstRefundLooksUpOnlyNearTheUpgrade(t *testing.T) {
 	api := newLedger(map[string]int64{"pi_A": 1250})
@@ -508,10 +525,10 @@ func TestFirstRefundLooksUpOnlyNearTheUpgrade(t *testing.T) {
 	if api.gets != 1 {
 		t.Fatalf("%d lookups on the day", api.gets)
 	}
-	at(t, 1_800_000_000+32*day)
+	at(t, 1_800_000_000+5*day)
 	refundSale(api, kv, links, partialRefund("evt-2"))
 	if api.gets != 1 || api.refunded["pi_A"] != 1000 {
-		t.Fatalf("%d lookups after a month", api.gets)
+		t.Fatalf("%d lookups after 5 days", api.gets)
 	}
 	for status, want := range map[int]string{401: "invalid_secret_key", 403: "refund_not_sent", 500: "outcome_unknown", -1: "outcome_unknown"} {
 		api := newLedger(map[string]int64{"pi_A": 1250})
@@ -896,10 +913,180 @@ func TestARetryAfterTakingTheOpenBrokerRefundSendsNothing(t *testing.T) {
 	book := refundBook{kv: memKV{}, blobs: blobs}
 	tapRefund(b, book, partialRefund(id))
 	id = "evt-2"
-	blobs.denyDel = true // its own record stays open
 	for range 2 {
 		if _, reason := tapRefund(b, book, partialRefund(id)); reason != "" || b.paid != 500 {
 			t.Fatalf("%q, paid %d", reason, b.paid)
 		}
+		book.write(openRefund{ID: id, Broker: true, Sent: true, PIs: []string{"pi_A"}}) // killed before it was closed
+	}
+}
+
+// An older broker refund is open and the total cannot be read: nobody can say
+// whether it was made, so nothing is sent.
+func TestABrokerRefundWaitsWhileTheOpenOneCannotBeSettled(t *testing.T) {
+	id := "evt-1"
+	b := &cloudBroker{made: map[string]bool{}, script: []string{"offline, done"}, key: func() string { return id }}
+	book := newBook()
+	tapRefund(b, book, partialRefund(id))
+	b.noStatus = true
+	id = "evt-2"
+	if _, reason := tapRefund(b, book, partialRefund(id)); reason != "refund_not_sent" || b.paid != 500 {
+		t.Errorf("first try: %q, paid %d", reason, b.paid)
+	}
+	// The first try was killed after it was written down, before it settled.
+	id = "evt-3"
+	book.begin(openRefund{ID: id, Broker: true, PIs: []string{"pi_A"}})
+	if _, reason := tapRefund(b, book, partialRefund(id)); reason != "refund_not_sent" || b.paid != 500 {
+		t.Errorf("killed first try: %q, paid %d", reason, b.paid)
+	}
+	b.noStatus = false
+	book.begin(openRefund{ID: id, Broker: true, PIs: []string{"pi_A"}})
+	if _, reason := tapRefund(b, book, partialRefund(id)); reason != "" || b.paid != 500 {
+		t.Errorf("total readable again: %q, paid %d", reason, b.paid)
+	}
+}
+
+// Once sent, a retry goes to the cloud, which finds the refund by its key.
+func TestABrokerRetryAfterSendingDoesNotNeedTheTotal(t *testing.T) {
+	b := &cloudBroker{made: map[string]bool{}, script: []string{"offline, done"}, key: func() string { return "evt-1" }}
+	book := newBook()
+	tapRefund(b, book, partialRefund("evt-1"))
+	b.noStatus = true
+	b.script = []string{"not_onboarded"}
+	if _, reason := tapRefund(b, book, partialRefund("evt-1")); reason != "outcome_unknown" {
+		t.Errorf("refused on the retry: %q", reason)
+	}
+	if _, reason := tapRefund(b, book, partialRefund("evt-1")); reason != "" || b.paid != 500 {
+		t.Errorf("%q, paid %d", reason, b.paid)
+	}
+}
+
+// One damaged record is an open refund on an unknown payment: other refunds go
+// on, and a refund it stands for is still recognised by its mark.
+func TestADamagedRecordDoesNotBlockTheShop(t *testing.T) {
+	kv, blobs := memKV{}, newFakeBlobs()
+	links := linkStore{blobs: blobs}
+	api := newLedger(map[string]int64{"pi_A": 1250, "pi_B": 1250})
+	api.script = []string{"lost"}
+	refundSale(api, kv, links, partialRefund("evt-1"))
+	blobs.m[openBlobName("evt-1")] = []byte("{broken")
+	b := partialRefund("evt-2")
+	b.OriginalPayments = []origPayment{{TransactionRef: "pi_B", Amount: 1250}}
+	if _, reason := refundSale(api, kv, links, b); reason != "" || api.refunded["pi_B"] != 500 {
+		t.Errorf("another payment: %q, paid %d", reason, api.refunded["pi_B"])
+	}
+	for range 2 {
+		if _, reason := refundSale(api, kv, links, partialRefund("evt-3")); reason != "" || api.refunded["pi_A"] != 500 {
+			t.Errorf("the same payment: %q, paid %d", reason, api.refunded["pi_A"])
+		}
+	}
+	if _, reason := refundSale(api, kv, links, partialRefund("evt-4")); reason != "" || api.refunded["pi_A"] != 1000 {
+		t.Errorf("a real second refund: %q, paid %d", reason, api.refunded["pi_A"])
+	}
+	id := "evt-5"
+	blobs.m[openBlobName("evt-x")] = []byte("{broken")
+	c := &cloudBroker{made: map[string]bool{}, key: func() string { return id }}
+	if _, reason := tapRefund(c, refundBook{kv: kv, blobs: blobs}, partialRefund(id)); reason != "" || c.paid != 500 {
+		t.Errorf("broker: %q, paid %d", reason, c.paid)
+	}
+}
+
+// v1.14.1's list is damaged: any id may be in it, so each is looked up first.
+func TestADamagedOldListDoesNotBlockTheShop(t *testing.T) {
+	kv, blobs := memKV{}, newFakeBlobs()
+	links, book := linkStore{blobs: blobs}, refundBook{kv: kv, blobs: blobs}
+	api := newLedger(map[string]int64{"pi_A": 1250})
+	api.script = []string{"lost"}
+	refundSale(api, kv, links, partialRefund("evt-1"))
+	clear(blobs.m)
+	kv["refunds_open"] = "{broken"
+	if got := book.decline("evt-1", "no_secret_key"); got != "outcome_unknown" {
+		t.Errorf("before the lookup: %q", got)
+	}
+	if _, reason := refundSale(api, kv, links, partialRefund("evt-1")); reason != "" || api.refunded["pi_A"] != 500 {
+		t.Errorf("the open one: %q, paid %d", reason, api.refunded["pi_A"])
+	}
+	if _, reason := refundSale(api, kv, links, partialRefund("evt-2")); reason != "" || api.refunded["pi_A"] != 1000 {
+		t.Errorf("another one: %q, paid %d", reason, api.refunded["pi_A"])
+	}
+	api.refunded["pi_A"] = 1250
+	_, reason := refundSale(api, kv, links, partialRefund("evt-3"))
+	if got := book.decline("evt-3", reason); got != "refund_denied" {
+		t.Errorf("a refusal: %q, told %q", reason, got)
+	}
+}
+
+// The clock was a year ahead at the first refund and was set right later: the
+// days after the update end all the same.
+func TestAClockFarAheadAtTheFirstRefund(t *testing.T) {
+	const now = 1_800_000_000
+	api := newLedger(map[string]int64{"pi_A": 1250, "pi_B": 1250})
+	kv, links := memKV{}, linkStore{blobs: newFakeBlobs()}
+	b := partialRefund("evt-1")
+	b.OriginalPayments = []origPayment{{TransactionRef: "pi_B", Amount: 1250}}
+	at(t, now+365*day)
+	refundSale(api, kv, links, b)
+	at(t, now)
+	b.EventID = "evt-2"
+	refundSale(api, kv, links, b)
+	api.oldRefund("pi_A", 500, now+9*day)
+	at(t, now+10*day)
+	if _, reason := refundSale(api, kv, links, partialRefund("evt-3")); reason != "" {
+		t.Fatalf("held up by a Dashboard refund: %q", reason)
+	}
+}
+
+// Stripe's list says nothing about a broker refund, nor the total about a
+// direct one: neither settles the other's record.
+func TestBrokerAndDirectRecordsAreKeptApart(t *testing.T) {
+	kv, blobs := memKV{}, newFakeBlobs()
+	book := refundBook{kv: kv, blobs: blobs}
+	at(t, 1_800_000_000)
+	zero := int64(0)
+	book.write(openRefund{ID: "evt-b", At: nowFn().Unix(), Broker: true, Sent: true, Amount: 500, Before: &zero, PIs: []string{"pi_A"}})
+	book.write(openRefund{ID: "evt-d", At: nowFn().Unix(), Amount: 500, Before: &zero, PIs: []string{"pi_A"}})
+	at(t, 1_800_000_000+3600)
+	for _, c := range []struct {
+		broker bool
+		want   string
+	}{{true, "evt-b"}, {false, "evt-d"}} {
+		got, err := book.others(openRefund{ID: "evt-n", Broker: c.broker, PIs: []string{"pi_A"}})
+		if err != nil || len(got) != 1 || got[0].ID != c.want {
+			t.Errorf("broker %v: %+v %v", c.broker, got, err)
+		}
+	}
+	refundSale(newLedger(map[string]int64{"pi_A": 1250}), kv, linkStore{blobs: blobs}, partialRefund("evt-1"))
+	if open, _ := book.isOpen("evt-b"); !open {
+		t.Error("a direct refund closed the broker's record")
+	}
+}
+
+func TestARetryWithItsOwnRecordDamagedIsLookedUp(t *testing.T) {
+	api, kv, blobs := newLedger(map[string]int64{"pi_A": 1250}), memKV{}, newFakeBlobs()
+	links := linkStore{blobs: blobs}
+	api.script = []string{"lost"}
+	refundSale(api, kv, links, partialRefund("evt-1"))
+	blobs.m[openBlobName("evt-1")] = []byte("{broken")
+	if _, reason := refundSale(api, kv, links, partialRefund("evt-1")); reason != "" || api.refunded["pi_A"] != 500 {
+		t.Fatalf("%q, paid %d", reason, api.refunded["pi_A"])
+	}
+}
+
+// v1.14.1's list holds only ids: the payment and the path come from the retry.
+func TestAnIDFromTheOldListGetsItsPayment(t *testing.T) {
+	book := refundBook{kv: memKV{"refunds_open": `["evt-1"]`}, blobs: newFakeBlobs()}
+	try, reason := book.begin(openRefund{ID: "evt-1", Broker: true, PIs: []string{"pi_A"}})
+	if reason != "" || !try.earlier || !try.rec.Sent || !try.rec.Broker || len(try.rec.PIs) != 1 {
+		t.Fatalf("%q %+v", reason, try.rec)
+	}
+}
+
+// Killed before it was sent, then refused by the cloud: nothing was ever sent.
+func TestABrokerRefusalAfterAKilledFirstTryIsARefusal(t *testing.T) {
+	b := &cloudBroker{made: map[string]bool{}, script: []string{"not_onboarded"}, key: func() string { return "evt-1" }}
+	book := newBook()
+	book.begin(openRefund{ID: "evt-1", Broker: true, PIs: []string{"pi_A"}})
+	if _, reason := tapRefund(b, book, partialRefund("evt-1")); reason != "refund_not_sent" || b.paid != 0 {
+		t.Fatalf("%q, paid %d", reason, b.paid)
 	}
 }

@@ -271,15 +271,17 @@ func tapRefund(b brokerAPI, book refundBook, p eventPayload) (refundID, decline 
 	rec := newOpenRefund(p)
 	rec.Broker = true
 	return book.run(rec, func(t refundTry) (first, decline string) {
+		earlier := t.earlier
 		if len(amounts) == 1 && len(rec.PIs) == 1 {
 			if done, reason := tapSettleOthers(b, t, amounts[0]); done || reason != "" {
 				return rec.PIs[0], reason
 			}
+			earlier = t.earlier && t.rec.Sent
 		}
 		for i, amt := range amounts {
 			body, _ := json.Marshal(map[string]int64{"amount_minor": amt})
 			raw, rc := b.providerCall("stripe", "refund", body)
-			id, reason := tapRefundAnswer(raw, rc, t.earlier)
+			id, reason := tapRefundAnswer(raw, rc, earlier)
 			if reason != "" {
 				if i > 0 {
 					logf("stripe_tap: REFUND PARTIAL: %d of %d legs done (%s)", i, len(amounts), scrubRefs(reason))
@@ -300,8 +302,9 @@ func tapRefund(b brokerAPI, book refundBook, p eventPayload) (refundID, decline 
 // tapSettleOthers settles an older open refund of the same payment before a new
 // one is sent. The broker gives no list of refunds, only the total, so the total
 // before the older one is compared with the total now. done: the older one was
-// made and is this refund. When a total could not be read the refund is sent:
-// it must not be blocked for ever, and Stripe never pays back more than the
+// made and is this refund. When the total cannot be read now, nothing is sent.
+// An older one without a total from before can never be settled: then the refund
+// is sent, or it would be blocked for ever; Stripe never pays back more than the
 // payment.
 func tapSettleOthers(b brokerAPI, t refundTry, amount int64) (done bool, reason string) {
 	for _, o := range t.others {
@@ -309,16 +312,17 @@ func tapSettleOthers(b brokerAPI, t refundTry, amount int64) (done bool, reason 
 			return true, "" // the answer to an earlier try was lost
 		}
 	}
-	if t.earlier || t.rec.ID == "" {
+	if t.earlier && t.rec.Sent || t.rec.ID == "" {
 		return false, "" // the cloud finds this id's own refund
 	}
 	now, ok := tapRefunded(b)
-	if !ok {
-		return false, ""
-	}
 	for _, o := range t.others {
 		if o.Before == nil || !o.free(takenAll, t.rec.ID) {
 			continue
+		}
+		if !ok {
+			logf("stripe_tap: cannot settle an open refund, nothing sent")
+			return false, declineRefundNotSent
 		}
 		if now-*o.Before < o.Amount { // it was never made
 			if t.rec.At-o.At > inFlight {
@@ -337,7 +341,10 @@ func tapSettleOthers(b brokerAPI, t refundTry, amount int64) (done bool, reason 
 		}
 	}
 	rec := t.rec
-	rec.Amount, rec.Before = amount, &now
+	rec.Amount, rec.Sent = amount, true
+	if ok {
+		rec.Before = &now
+	}
 	if t.book.write(rec) != nil {
 		return false, declineRefundNotSent
 	}

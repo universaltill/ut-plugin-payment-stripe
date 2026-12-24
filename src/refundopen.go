@@ -51,7 +51,7 @@ const (
 	// the till's clock and Stripe's, and not longer than oldTryWindow before
 	// this refund was first tried.
 	clockSlack   = 24 * 3600
-	oldTryWindow = 30 * 24 * 3600
+	oldTryWindow = 3 * 24 * 3600
 
 	// A younger open refund may still be on its way: its record stays.
 	inFlight = 10 * 60
@@ -67,9 +67,15 @@ type openRefund struct {
 	Broker bool   `json:"broker,omitempty"`
 	Amount int64  `json:"amount,omitempty"`
 	Before *int64 `json:"before,omitempty"`
+	Sent   bool   `json:"sent,omitempty"` // the request may have left the till
 	// Taken: Stripe refund id (or takenAll) -> id of the later refund it was
 	// counted as. The record then stays, so that it is never counted twice.
 	Taken map[string]string `json:"taken,omitempty"`
+	// Settled: the result is certain. Written before the record is deleted, so
+	// that one that cannot be deleted is not taken for an open refund.
+	Settled bool `json:"settled,omitempty"`
+
+	blob string // set, without an ID, for a record that cannot be read
 }
 
 const takenAll = "*"
@@ -104,10 +110,22 @@ func (t refundTry) maybeOurs(r refundRow, amount int64) bool {
 		r.Created <= t.marksSince+clockSlack && r.Created >= t.rec.At-oldTryWindow
 }
 
-// madeBy: r was made for the open refund o.
-func madeBy(r refundRow, o openRefund, pi string) bool {
-	mark := r.Metadata[refundMetaKey]
-	return mark != "" && (mark == legacyRefundKey(o.ID, pi) || mark == legRefundKey(o.ID, pi, r.Amount))
+// madeBy returns the refund id in r's mark when r was made for the open refund
+// o, else "". A record that cannot be read is known by its blob name.
+func madeBy(r refundRow, o openRefund, pi string) string {
+	id, ok := strings.CutPrefix(r.Metadata[refundMetaKey], "ut-refund-")
+	if !ok {
+		return ""
+	}
+	if s, leg := strings.CutSuffix(id, "-"+pi+"-"+strconv.FormatInt(r.Amount, 10)); leg {
+		id = s
+	} else if id, ok = strings.CutSuffix(id, "-"+pi); !ok {
+		return ""
+	}
+	if id == o.ID || o.blob != "" && openBlobName(id) == o.blob {
+		return id
+	}
+	return ""
 }
 
 // take counts what (a refund of o) as this refund. It is written down before
@@ -134,7 +152,10 @@ func openBlobName(id string) string {
 	return openRefundBlob + hex.EncodeToString(h[:20])
 }
 
-var errNoBlobs = errors.New("no blob store")
+var (
+	errNoBlobs = errors.New("no blob store")
+	errDamaged = errors.New("damaged record")
+)
 
 func (b refundBook) read(name string) (o openRefund, found bool, err error) {
 	if b.blobs == nil {
@@ -144,8 +165,10 @@ func (b refundBook) read(name string) (o openRefund, found bool, err error) {
 	if err != nil || !found {
 		return o, false, err
 	}
-	err = json.Unmarshal(raw, &o)
-	return o, err == nil, err
+	if json.Unmarshal(raw, &o) != nil {
+		return openRefund{}, false, errDamaged
+	}
+	return o, true, nil
 }
 
 func (b refundBook) write(o openRefund) error {
@@ -161,6 +184,7 @@ func (b refundBook) write(o openRefund) error {
 
 // oldList is v1.14.1's list: in storage, and in the fallback blob when storage
 // refused a write (host.go overflowKV); either can be the newer one.
+// errDamaged: any id may have been in it.
 func (b refundBook) oldList() (ids []string, err error) {
 	raws := []string{b.kv.get(openRefundsKey)}
 	if b.blobs != nil {
@@ -176,7 +200,7 @@ func (b refundBook) oldList() (ids []string, err error) {
 			continue
 		}
 		if err := json.Unmarshal([]byte(raw), &some); err != nil {
-			return nil, err
+			return nil, errDamaged
 		}
 		ids = append(ids, some...)
 	}
@@ -195,13 +219,22 @@ func (b refundBook) dropFromOldList(id string) {
 	}
 }
 
-// find returns the record of id. err: not known whether there is one.
+// find returns the record of id. A damaged one counts as open. err: the storage
+// did not answer, so it is not known whether there is one.
 func (b refundBook) find(id string) (o openRefund, open bool, err error) {
-	if o, open, err = b.read(openBlobName(id)); open || err != nil {
-		return o, open, err
+	unread := openRefund{ID: id, At: nowFn().Unix(), Sent: true}
+	o, found, err := b.read(openBlobName(id))
+	switch {
+	case err == errDamaged:
+		return unread, true, nil
+	case found || err != nil:
+		return o, found && !o.Settled, err
 	}
 	ids, err := b.oldList()
-	return openRefund{ID: id, At: nowFn().Unix()}, slices.Contains(ids, id), err
+	if err == errDamaged {
+		return unread, true, nil
+	}
+	return unread, slices.Contains(ids, id), err
 }
 
 func (b refundBook) isOpen(id string) (bool, error) {
@@ -212,7 +245,9 @@ func (b refundBook) isOpen(id string) (bool, error) {
 	return open, err
 }
 
-// others lists the other open refunds that may be on one of rec's payments.
+// others lists the other open refunds that may be on one of rec's payments. A
+// record that cannot be read is one on an unknown payment: it must not stop
+// every refund of the shop.
 func (b refundBook) others(rec openRefund) (out []openRefund, err error) {
 	names, err := b.blobs.list()
 	if err != nil {
@@ -221,28 +256,31 @@ func (b refundBook) others(rec openRefund) (out []openRefund, err error) {
 	seen := map[string]bool{rec.ID: true}
 	add := func(o openRefund) {
 		same := slices.ContainsFunc(o.PIs, func(pi string) bool { return slices.Contains(rec.PIs, pi) })
-		if !seen[o.ID] && o.Broker == rec.Broker && (same || len(o.PIs) == 0 || len(rec.PIs) == 0) {
+		if !seen[o.ID] && !o.Settled && o.Broker == rec.Broker && (same || len(o.PIs) == 0 || len(rec.PIs) == 0) {
 			out = append(out, o)
 		}
 		seen[o.ID] = true
 	}
 	for _, name := range names {
-		if !strings.HasPrefix(name, openRefundBlob) {
+		if !strings.HasPrefix(name, openRefundBlob) || name == openBlobName(rec.ID) {
 			continue
 		}
 		o, found, err := b.read(name)
 		if err != nil {
-			return nil, err
-		}
-		if found {
+			logf("stripe: an open refund cannot be read (%v)", err)
+			out = append(out, openRefund{blob: name})
+		} else if found {
 			add(o)
 		}
 	}
 	ids, err := b.oldList()
+	if err != nil && err != errDamaged {
+		return nil, err
+	}
 	for _, id := range ids {
 		add(openRefund{ID: id})
 	}
-	return out, err
+	return out, nil
 }
 
 // begin writes rec down before anything is sent. A decline means that nothing
@@ -261,6 +299,9 @@ func (b refundBook) begin(rec openRefund) (refundTry, string) {
 	now := nowFn().Unix()
 	rec.At = now
 	if open {
+		if len(old.PIs) == 0 { // from v1.14.1's list, or damaged
+			old.PIs, old.Broker = rec.PIs, rec.Broker
+		}
 		rec = old
 	} else if err := b.write(rec); err != nil {
 		logf("stripe: cannot write the refund down (%v), nothing sent", err)
@@ -282,23 +323,26 @@ func (b refundBook) begin(rec openRefund) (refundTry, string) {
 // be read, which is the careful answer.
 func (b refundBook) marksSince(now int64) int64 {
 	raw, found, err := b.blobs.get(marksSinceBlob)
-	if at, perr := strconv.ParseInt(string(raw), 10, 64); found && perr == nil {
+	if at, perr := strconv.ParseInt(string(raw), 10, 64); found && perr == nil && at <= now {
 		return at
-	}
+	} // later than now: the till's clock was ahead then
 	if err == nil {
 		_ = b.blobs.put(marksSinceBlob, []byte(strconv.FormatInt(now, 10)))
 	}
 	return now
 }
 
-// end closes id: its result is certain. A record that cannot be removed keeps
-// the refund open, which is safe.
+// end closes id: its result is certain.
 func (b refundBook) end(id string) {
 	if id == "" || b.blobs == nil {
 		return
 	}
+	werr := b.write(openRefund{ID: id, Settled: true})
+	if _, err := b.oldList(); err != nil && werr == nil {
+		return // the mark must stay: that list may still name id
+	}
 	if err := b.blobs.del(openBlobName(id)); err != nil {
-		logf("stripe: cannot remove a refund record (%v)", err)
+		logf("stripe: cannot remove a refund record (%v), marked: %v", err, werr == nil)
 	}
 	b.dropFromOldList(id)
 }
@@ -394,10 +438,11 @@ func findRefund(api stripeAPI, pi string, amount int64, idem string, t refundTry
 	for _, o := range t.others {
 		made := false
 		for _, r := range *list.Data {
-			if !madeBy(r, o, pi) {
+			by := madeBy(r, o, pi)
+			if by == "" {
 				continue
 			}
-			made = true
+			made, o.ID = true, by
 			if r.Amount == amount && o.free(r.ID, t.rec.ID) && refundVerdict(r.Status) != declineRefundDenied {
 				if !t.take(o, r.ID) {
 					return refundRow{}, false, reason
