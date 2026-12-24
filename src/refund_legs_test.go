@@ -100,7 +100,7 @@ func TestLegsSecondLostReplyThenRetry(t *testing.T) {
 	}
 }
 
-// afterN loses the reply of exactly the 2nd call.
+// afterN loses the reply of exactly one refund request.
 type afterN struct {
 	*ledgerStripe
 	loseAfter int
@@ -108,8 +108,10 @@ type afterN struct {
 }
 
 func (a *afterN) call(m, p, f, k string) ([]byte, int, bool) {
-	a.calls++
-	if a.calls == a.loseAfter+1 {
+	if m == "POST" {
+		a.calls++
+	}
+	if m == "POST" && a.calls == a.loseAfter+1 {
 		a.ledgerStripe.loseReplies = 1
 	}
 	return a.ledgerStripe.call(m, p, f, k)

@@ -23,6 +23,7 @@ type kvStore interface {
 type blobStore interface {
 	get(name string) (data []byte, found bool, err error)
 	put(name string, b []byte) error
+	del(name string) error
 }
 
 // logHook is set by main.go to the host's log_write; tests capture it.

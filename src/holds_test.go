@@ -358,14 +358,14 @@ func TestReversalOfAHoldReleasesIt(t *testing.T) {
 	w, api := hookWorld(t)
 	paidPI(t, w, "manual")
 	p := eventPayload{Reversal: true, Amount: 1250, EventID: "reversal:evt", OriginalPayments: []origPayment{{TransactionRef: "pi_9", Amount: 1250}}}
-	id, reason := refundSale(api, memKV{}, linkStore{}, p)
+	id, reason := refundSale(api, memKV{}, linkStore{blobs: newFakeBlobs()}, p)
 	if reason != "" || id == "" || w.pis["pi_9"].Status != "canceled" {
 		t.Fatalf("(%q,%q) PaymentIntent %s", id, reason, w.pis["pi_9"].Status)
 	}
 	// An ordinary refund never releases a hold behind the cashier's back.
 	paidPI(t, w, "manual")
 	p.Reversal = false
-	if _, reason := refundSale(api, memKV{}, linkStore{}, p); reason == "" || w.pis["pi_9"].Status != "requires_capture" {
+	if _, reason := refundSale(api, memKV{}, linkStore{blobs: newFakeBlobs()}, p); reason == "" || w.pis["pi_9"].Status != "requires_capture" {
 		t.Fatalf("reason %q PaymentIntent %s", reason, w.pis["pi_9"].Status)
 	}
 }
@@ -434,7 +434,7 @@ func TestReversalOfAHoldWithoutAnAnswerIsUnknown(t *testing.T) {
 	w, api := hookWorld(t)
 	paidPI(t, w, "manual")
 	p := eventPayload{Reversal: true, Amount: 1250, EventID: "reversal:evt", OriginalPayments: []origPayment{{TransactionRef: "pi_9", Amount: 1250}}}
-	if _, reason := refundSale(lossyAPI{inner: api, suffix: "/cancel", drop: true}, memKV{}, linkStore{}, p); reason != "outcome_unknown" {
+	if _, reason := refundSale(lossyAPI{inner: api, suffix: "/cancel", drop: true}, memKV{}, linkStore{blobs: newFakeBlobs()}, p); reason != "outcome_unknown" {
 		t.Fatalf("reason %q", reason)
 	}
 }
@@ -449,5 +449,21 @@ func TestCaptureOfAnExpiredHoldIsNeverStillHeld(t *testing.T) {
 		if m := answerMap(t, captureAnswer(api, eventPayload{TransactionRef: "pi_9", Amount: 1250})); m["error"] != "hold_gone" {
 			t.Errorf("%s: %v", code, m)
 		}
+	}
+}
+
+// The refund call of a reversal got no clear answer: nothing else is sent, and
+// the retry settles it.
+func TestAnUnknownReversalDoesNotReleaseTheHoldYet(t *testing.T) {
+	w, api := hookWorld(t)
+	paidPI(t, w, "manual")
+	p := eventPayload{Reversal: true, Amount: 1250, EventID: "reversal:evt", OriginalPayments: []origPayment{{TransactionRef: "pi_9", Amount: 1250}}}
+	kv, links := memKV{}, linkStore{blobs: newFakeBlobs()}
+	if _, reason := refundSale(lossyAPI{inner: api, suffix: "/refunds", drop: true}, kv, links, p); reason != "outcome_unknown" ||
+		w.pis["pi_9"].Status != "requires_capture" || w.count("POST", "/cancel") != 0 {
+		t.Fatalf("%q, PaymentIntent %s", reason, w.pis["pi_9"].Status)
+	}
+	if _, reason := refundSale(api, kv, links, p); reason != "" || w.pis["pi_9"].Status != "canceled" {
+		t.Fatalf("retry: %q, PaymentIntent %s", reason, w.pis["pi_9"].Status)
 	}
 }

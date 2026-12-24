@@ -67,6 +67,9 @@ func blobGetOpen(nPtr, nLen uint32) int32
 //go:wasmimport ut blob_read
 func blobRead(h int32, dstPtr, dstCap uint32) int32
 
+//go:wasmimport ut blob_delete
+func blobDelete(nPtr, nLen uint32) int32
+
 const apiBase = "https://api.stripe.com"
 
 func ptrOf(b []byte) (uint32, uint32) {
@@ -152,6 +155,14 @@ type hostBlobs struct{}
 
 const maxBlobRead = 1 << 20
 
+func (hostBlobs) del(name string) error {
+	np, nl := ptrOf([]byte(name))
+	if rc := blobDelete(np, nl); rc != 0 && rc != -1 {
+		return fmt.Errorf("blob_delete %q: host code %d", name, rc)
+	}
+	return nil
+}
+
 func (hostBlobs) put(name string, b []byte) error {
 	np, nl := ptrOf([]byte(name))
 	h := blobPutOpen(np, nl)
@@ -198,8 +209,9 @@ func (hostBlobs) get(name string) ([]byte, bool, error) {
 }
 
 var (
-	pluginKV    kvStore = overflowKV{raw: hostStorage{}, blobs: hostBlobs{}}
-	pluginLinks         = linkStore{blobs: hostBlobs{}}
+	pluginKV      kvStore = overflowKV{raw: hostStorage{}, blobs: hostBlobs{}}
+	pluginLinks           = linkStore{blobs: hostBlobs{}}
+	pluginRefunds         = refundBook{kv: pluginKV, blobs: hostBlobs{}}
 )
 
 // persistResult is false for refund and settle events: only an authorize
@@ -207,7 +219,7 @@ var (
 var (
 	persistResult = true
 	curEventID    string
-	refundEventID string // set for a .refund event (refundopen.go refundDecline)
+	refundEventID string // set for a .refund event (refundopen.go decline)
 )
 
 // stripeCall performs one Stripe API request and returns the decoded response
@@ -276,7 +288,7 @@ func approveOutcome(amount int64, currency string, out outcome) {
 
 func decline(amount int64, currency, reason string) {
 	if refundEventID != "" {
-		reason = refundDecline(pluginKV, refundEventID, reason)
+		reason = pluginRefunds.decline(refundEventID, reason)
 	}
 	fields := declineFields(amount, currency, reason)
 	if persistResult {

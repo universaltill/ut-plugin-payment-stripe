@@ -253,7 +253,7 @@ func tapAuthorize(b brokerAPI, kv kvStore, r tapRequest, now int64) tapOutcome {
 // The cloud makes one refund per refund key and finds it again in Stripe's
 // list, so the same id never pays twice (ut-cloud stripeconnect Refund). A new
 // id would: only a refusal that proves nothing was refunded is passed on.
-func tapRefund(b brokerAPI, kv kvStore, p eventPayload) (refundID, decline string) {
+func tapRefund(b brokerAPI, book refundBook, p eventPayload) (refundID, decline string) {
 	var amounts []int64
 	if perLegMode(p) {
 		legs, d := planLegs(p)
@@ -269,11 +269,11 @@ func tapRefund(b brokerAPI, kv kvStore, p eventPayload) (refundID, decline strin
 		}
 		amounts = []int64{p.Amount}
 	}
-	return guardRefund(kv, p.EventID, func(earlier bool) (first, decline string) {
+	return book.run(p.EventID, func(t refundTry) (first, decline string) {
 		for i, amt := range amounts {
 			body, _ := json.Marshal(map[string]int64{"amount_minor": amt})
 			raw, rc := b.providerCall("stripe", "refund", body)
-			id, reason := tapRefundAnswer(raw, rc, earlier)
+			id, reason := tapRefundAnswer(raw, rc, t.earlier)
 			if reason != "" {
 				if i > 0 {
 					logf("stripe_tap: REFUND PARTIAL: %d of %d legs done (%s)", i, len(amounts), scrubRefs(reason))

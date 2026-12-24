@@ -183,6 +183,8 @@ func (s *stripeWire) handler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply(200, piJSON(id))
+	case r.Method == "GET" && path == "/v1/refunds":
+		reply(200, map[string]any{"object": "list", "data": []any{}})
 	case r.Method == "POST" && path == "/v1/refunds":
 		s.refunds = append(s.refunds, form)
 		p := s.pis[form.Get("payment_intent")]
@@ -362,7 +364,7 @@ func TestWireRefundBodyAndOutcomes(t *testing.T) {
 	if !out.approved {
 		t.Fatalf("setup %+v", out)
 	}
-	id, done, tooLarge, reason := refundOne(c.api, out.authCode, 500, "sale1", false)
+	id, done, tooLarge, reason := refundOne(c.api, out.authCode, 500, "sale1", refundTry{})
 	if !done || tooLarge || reason != "" || id != "re_1" {
 		t.Fatalf("refund = %q %v %v %q", id, done, tooLarge, reason)
 	}
@@ -371,7 +373,7 @@ func TestWireRefundBodyAndOutcomes(t *testing.T) {
 	}
 	// A PaymentIntent that never succeeded cannot be refunded: a decline.
 	s.pis["pi_x"] = &wirePI{status: "canceled"}
-	if _, done, _, reason := refundOne(c.api, "pi_x", 100, "sale2", false); done || reason != "charge_not_refundable" {
+	if _, done, _, reason := refundOne(c.api, "pi_x", 100, "sale2", refundTry{}); done || reason != "charge_not_refundable" {
 		t.Fatalf("refund of an uncharged PI: done=%v reason=%q", done, reason)
 	}
 }

@@ -51,6 +51,7 @@ type fakeBlobs struct {
 	m       map[string][]byte
 	quota   int
 	deny    bool
+	denyDel bool
 	writes  int
 	maxSize int
 }
@@ -92,6 +93,14 @@ func (f *fakeBlobs) put(name string, b []byte) error {
 	return nil
 }
 
+func (f *fakeBlobs) del(name string) error {
+	if f.deny || f.denyDel {
+		return fmt.Errorf("blob: -2")
+	}
+	delete(f.m, name)
+	return nil
+}
+
 // refundAPI records Stripe refund calls. refs maps a PaymentIntent id to its
 // scripted answer (default: succeeded).
 type refundAPI struct {
@@ -104,6 +113,9 @@ type refundAPI struct {
 func (r *refundAPI) call(method, path, form, idemKey string) ([]byte, int, bool) {
 	if r.status == 0 {
 		r.status = 200
+	}
+	if method == "GET" { // the list of refunds: none yet
+		return []byte(`{"object":"list","data":[]}`), 200, true
 	}
 	r.calls = append(r.calls, form)
 	r.idems = append(r.idems, idemKey)
@@ -521,7 +533,7 @@ func TestP13_NoFullReferenceInLogs(t *testing.T) {
 // A 401 on the refund call is a wrong or revoked key, not a generic failure.
 func TestRefundInvalidKeyIsDistinctReason(t *testing.T) {
 	api := &refundAPI{answers: map[string]string{"pi_1": invalidKeyBody}, status: 401}
-	_, _, _, reason := refundOne(api, "pi_1", 500, "sale1", false)
+	_, _, _, reason := refundOne(api, "pi_1", 500, "sale1", refundTry{})
 	if reason != "invalid_secret_key" {
 		t.Fatalf("reason = %q, want invalid_secret_key", reason)
 	}

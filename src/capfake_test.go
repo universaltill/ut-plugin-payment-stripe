@@ -313,6 +313,8 @@ func (w *capWire) handler(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 		send(200, w.cfgJSON(parts[3], f))
+	case p == "/v1/refunds" && r.Method == "GET":
+		send(200, map[string]any{"object": "list", "data": []any{}})
 	case p == "/v1/refunds" && r.Method == "POST":
 		pi := w.pis[form.Get("payment_intent")]
 		if pi == nil || pi.Status != "succeeded" {
