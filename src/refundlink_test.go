@@ -521,7 +521,7 @@ func TestP13_NoFullReferenceInLogs(t *testing.T) {
 // A 401 on the refund call is a wrong or revoked key, not a generic failure.
 func TestRefundInvalidKeyIsDistinctReason(t *testing.T) {
 	api := &refundAPI{answers: map[string]string{"pi_1": invalidKeyBody}, status: 401}
-	_, _, _, reason := refundOne(api, "pi_1", 500, "sale1")
+	_, _, _, reason := refundOne(api, "pi_1", 500, "sale1", false)
 	if reason != "invalid_secret_key" {
 		t.Fatalf("reason = %q, want invalid_secret_key", reason)
 	}

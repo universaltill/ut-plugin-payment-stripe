@@ -328,7 +328,7 @@ func TestTapRefund_Leg(t *testing.T) {
 		{TransactionRef: "pi_a", Amount: 600, RefundAmount: &r6},
 		{TransactionRef: "pi_b", Amount: 400, RefundAmount: &r4},
 	}}
-	id, reason := tapRefund(b, p)
+	id, reason := tapRefund(b, memKV{}, p)
 	if reason != "" || id != "re_1" {
 		t.Fatalf("id %q reason %q", id, reason)
 	}
@@ -340,7 +340,7 @@ func TestTapRefund_Leg(t *testing.T) {
 func TestTapRefund_WholeAmountWithoutLegs(t *testing.T) {
 	b, _ := newBroker()
 	b.refundAns = []string{`{"refund_id":"re_1","status":"succeeded"}`}
-	id, reason := tapRefund(b, eventPayload{Amount: 750})
+	id, reason := tapRefund(b, memKV{}, eventPayload{Amount: 750})
 	if reason != "" || id != "re_1" || len(b.refundAmts) != 1 || b.refundAmts[0] != 750 {
 		t.Fatalf("id %q reason %q amts %v", id, reason, b.refundAmts)
 	}
@@ -349,21 +349,21 @@ func TestTapRefund_WholeAmountWithoutLegs(t *testing.T) {
 func TestTapRefund_BrokerErrorFailsClosed(t *testing.T) {
 	b, _ := newBroker()
 	b.refundAns = []string{`{"error":{"code":"refund_exceeds"}}`}
-	if id, reason := tapRefund(b, eventPayload{Amount: 750}); id != "" || reason != "refund_exceeds" {
+	if id, reason := tapRefund(b, memKV{}, eventPayload{Amount: 750}); id != "" || reason != "refund_exceeds" {
 		t.Fatalf("id %q reason %q", id, reason)
 	}
 	b2, _ := newBroker()
 	b2.refundRC = -2
-	if _, r := tapRefund(b2, eventPayload{Amount: 750}); r == "" {
+	if _, r := tapRefund(b2, memKV{}, eventPayload{Amount: 750}); r == "" {
 		t.Fatal("denied refund must fail closed")
 	}
 	b3, _ := newBroker()
 	b3.refundAns = []string{`{"status":"succeeded"}`} // no refund_id
-	if _, r := tapRefund(b3, eventPayload{Amount: 750}); r == "" {
+	if _, r := tapRefund(b3, memKV{}, eventPayload{Amount: 750}); r == "" {
 		t.Fatal("answer without refund_id must fail closed")
 	}
 	b4, _ := newBroker()
-	if _, r := tapRefund(b4, eventPayload{Amount: 0}); r != declineInvalidRefundAmount || len(b4.calls) != 0 {
+	if _, r := tapRefund(b4, memKV{}, eventPayload{Amount: 0}); r != declineInvalidRefundAmount || len(b4.calls) != 0 {
 		t.Fatalf("zero amount: reason %q calls %v", r, b4.calls)
 	}
 }
@@ -376,7 +376,7 @@ func TestTapRefund_SecondLegFailsIsPartial(t *testing.T) {
 		{TransactionRef: "pi_a", Amount: 600, RefundAmount: &r6},
 		{TransactionRef: "pi_b", Amount: 400, RefundAmount: &r4},
 	}}
-	if _, r := tapRefund(b, p); r != declineRefundPartial {
+	if _, r := tapRefund(b, memKV{}, p); r != declineRefundPartial {
 		t.Fatalf("reason %q", r)
 	}
 }
@@ -390,7 +390,7 @@ func TestTap_NoSecretLogged(t *testing.T) {
 	b.tapAnswer = `{"status":"approved","provider_txn_id":"pi_3Abc123Def456_secret_ZZZZ9","card_brand":"visa","last4":"4242"}`
 	tapAuthorize(b, kv, authEv("k"), 1)
 	b.refundAns = []string{`{"refund_id":"re_1","status":"succeeded","client_secret":"pi_x_secret_y","k":"rk_test_abc"}`}
-	tapRefund(b, eventPayload{Amount: 10})
+	tapRefund(b, memKV{}, eventPayload{Amount: 10})
 	all := strings.Join(logs, "\n")
 	for _, bad := range []string{"_secret_", "rk_", "sk_", "pi_3Abc123Def456"} {
 		if strings.Contains(all, bad) {
@@ -440,7 +440,7 @@ func TestTapManifest(t *testing.T) {
 		} `json:"hooks"`
 	}
 	_ = json.Unmarshal(raw, &m)
-	if m.Version != "1.14.0" || m.MinPOS != "0.36.3" {
+	if m.Version != "1.14.1" || m.MinPOS != "0.36.3" {
 		t.Fatalf("version %q min_pos %q", m.Version, m.MinPOS)
 	}
 	has := func(p string) bool {

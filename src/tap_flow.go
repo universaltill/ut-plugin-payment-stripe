@@ -20,7 +20,6 @@ const (
 	declineStartFailed = "start_failed"    // nothing was charged (core: tapStartFailedError)
 	declineOutcomeUnk  = "outcome_unknown" // core maps it to the pending screen
 	declineCancelled   = "cancelled"
-	declineRefundFail  = "refund_failed"
 	declineRefundDeny  = "refund_denied"
 )
 
@@ -250,7 +249,11 @@ func tapAuthorize(b brokerAPI, kv kvStore, r tapRequest, now int64) tapOutcome {
 // amount_minor, core binds the PaymentIntent and refund key). With
 // refund_amount on the legs each leg goes exactly as core decided; otherwise
 // the whole event amount. Fail closed on every doubt.
-func tapRefund(b brokerAPI, p eventPayload) (refundID, decline string) {
+//
+// The cloud makes one refund per refund key and finds it again in Stripe's
+// list, so the same id never pays twice (ut-cloud stripeconnect Refund). A new
+// id would: only a refusal that proves nothing was refunded is passed on.
+func tapRefund(b brokerAPI, kv kvStore, p eventPayload) (refundID, decline string) {
 	var amounts []int64
 	if perLegMode(p) {
 		legs, d := planLegs(p)
@@ -266,38 +269,71 @@ func tapRefund(b brokerAPI, p eventPayload) (refundID, decline string) {
 		}
 		amounts = []int64{p.Amount}
 	}
-	var first string
-	for i, amt := range amounts {
-		body, _ := json.Marshal(map[string]int64{"amount_minor": amt})
-		raw, rc := b.providerCall("stripe", "refund", body)
-		reason, id := "", ""
-		switch {
-		case rc < 0:
-			reason = declineRefundDeny
-		default:
-			var rf struct {
-				RefundID string `json:"refund_id"`
+	return guardRefund(kv, p.EventID, func(earlier bool) (first, decline string) {
+		for i, amt := range amounts {
+			body, _ := json.Marshal(map[string]int64{"amount_minor": amt})
+			raw, rc := b.providerCall("stripe", "refund", body)
+			id, reason := tapRefundAnswer(raw, rc, earlier)
+			if reason != "" {
+				if i > 0 {
+					logf("stripe_tap: REFUND PARTIAL: %d of %d legs done (%s)", i, len(amounts), scrubRefs(reason))
+					return "", declineRefundPartial
+				}
+				logf("stripe_tap: refund refused (%s)", scrubRefs(reason))
+				return "", reason
 			}
-			_ = json.Unmarshal(raw, &rf)
-			id = rf.RefundID
-			if code := brokerErrorCode(raw); code != "" {
-				reason = code
-			} else if id == "" {
-				reason = declineRefundFail
+			if i == 0 {
+				first = id
 			}
+			logf("stripe_tap: REFUNDED %d (%s)", amt, maskRef(id))
 		}
-		if reason != "" {
-			if i > 0 {
-				logf("stripe_tap: REFUND PARTIAL: %d of %d legs done (%s)", i, len(amounts), scrubRefs(reason))
-				return "", declineRefundPartial
-			}
-			logf("stripe_tap: refund refused (%s)", scrubRefs(reason))
-			return "", reason
-		}
-		if i == 0 {
-			first = id
-		}
-		logf("stripe_tap: REFUNDED %d (%s)", amt, maskRef(id))
+		return first, ""
+	})
+}
+
+// tapRefundChecked are the cloud's refusals given after it read Stripe: they
+// prove that this refund key made no refund. tapRefundNotSent are refusals
+// before that (ut-cloud stripeconnect, universal-till paybroker ErrorCode):
+// proof for a first try only, never about an earlier one. Any other code,
+// a new one too, is unknown.
+var (
+	tapRefundChecked = map[string]bool{"refund_exceeds": true, "not_refundable": true}
+	tapRefundNotSent = map[string]bool{
+		"invalid_amount": true, "invalid_request": true, "currency_unsupported": true, "refund_limit_exceeded": true,
+		"payment_not_found": true, "payment_from_previous_key": true, "mode_mismatch": true, "foreign_payment": true,
+		"not_onboarded": true, "not_configured": true, "not_connected": true, "not_enabled": true, "disabled": true,
+		"unauthorized": true, "device_credential_required": true, "device_role_forbidden": true,
+		"device_role_unconfirmed": true, "device_role_unrecorded": true,
+		"op_not_allowed": true, "not_supported": true, "not_enrolled": true, "insecure_endpoint": true, "request_too_large": true,
 	}
-	return first, ""
+)
+
+// hostDenied is the host's "refused before any request" (wasm_paybroker.go).
+const hostDenied = -2
+
+func tapRefundAnswer(raw []byte, rc int32, earlier bool) (id, reason string) {
+	if rc == hostDenied && !earlier {
+		return "", declineRefundDeny
+	}
+	if rc < 0 {
+		return "", errOutcomeUnknown
+	}
+	if code := brokerErrorCode(raw); code != "" {
+		if tapRefundChecked[code] || !earlier && tapRefundNotSent[code] {
+			return "", code
+		}
+		logf("stripe_tap: refund not settled (%s)", scrubRefs(code))
+		return "", errOutcomeUnknown
+	}
+	var rf struct {
+		RefundID string `json:"refund_id"`
+		Status   string `json:"status"`
+	}
+	if json.Unmarshal(raw, &rf) != nil || rf.RefundID == "" {
+		return "", errOutcomeUnknown
+	}
+	if rf.Status == "" {
+		return rf.RefundID, ""
+	}
+	return rf.RefundID, refundVerdict(rf.Status)
 }

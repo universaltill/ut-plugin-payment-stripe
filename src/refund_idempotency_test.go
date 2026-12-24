@@ -18,21 +18,65 @@ type ledgerStripe struct {
 	byKey       map[string][]byte
 	idemKeys    []string
 	loseReplies int
-	n           int
+	// script: what happens to the next POSTs, one word each: "lost" (done, no
+	// answer), "drop" (not done, no answer), "500done", "500" (both stored
+	// under the key), "409", "429", "401" (not done, not stored), "ok".
+	script []string
+	status map[string]int // stored HTTP status per key
+	made   []map[string]any
+	getErr int // HTTP status of GET /v1/refunds (0 = works, -1 = no answer)
+	posts  int
+	n      int
 }
 
 func newLedger(captured map[string]int64) *ledgerStripe {
-	return &ledgerStripe{captured: captured, refunded: map[string]int64{}, byKey: map[string][]byte{}}
+	return &ledgerStripe{captured: captured, refunded: map[string]int64{}, byKey: map[string][]byte{}, status: map[string]int{}}
 }
 
 func (l *ledgerStripe) call(method, path, form, idemKey string) ([]byte, int, bool) {
+	if method == "GET" { // docs.stripe.com/api/refunds/list
+		if l.getErr < 0 {
+			return nil, 0, false
+		}
+		if l.getErr > 0 {
+			return []byte(`{"error":{"type":"api_error"}}`), l.getErr, true
+		}
+		u, _ := url.Parse(path)
+		rows := []any{}
+		for _, r := range l.made {
+			if r["payment_intent"] == u.Query().Get("payment_intent") {
+				rows = append(rows, r)
+			}
+		}
+		b, _ := json.Marshal(map[string]any{"object": "list", "data": rows})
+		return b, 200, true
+	}
+	l.posts++
+	step := "ok"
+	if len(l.script) > 0 {
+		step, l.script = l.script[0], l.script[1:]
+	}
+	switch step {
+	case "drop":
+		return nil, 0, false
+	case "401":
+		return []byte(invalidKeyBody), 401, true
+	case "409":
+		return []byte(`{"error":{"type":"idempotency_error","code":"idempotency_key_in_use"}}`), 409, true
+	case "429":
+		return []byte(`{"error":{"code":"lock_timeout"}}`), 429, true
+	}
 	l.idemKeys = append(l.idemKeys, idemKey)
 	q, _ := url.ParseQuery(form)
 	pi := q.Get("payment_intent")
 	amt, _ := strconv.ParseInt(q.Get("amount"), 10, 64)
 	var body []byte
+	status := 200
 	if prev, ok := l.byKey[idemKey]; ok && idemKey != "" {
-		body = prev
+		body, status = prev, l.status[idemKey]
+	} else if step == "500" {
+		body, status = []byte(`{"error":{"type":"api_error"}}`), 500
+		l.byKey[idemKey], l.status[idemKey] = body, status
 	} else {
 		left := l.captured[pi] - l.refunded[pi]
 		switch {
@@ -43,17 +87,26 @@ func (l *ledgerStripe) call(method, path, form, idemKey string) ([]byte, int, bo
 		default:
 			l.refunded[pi] += amt
 			l.n++
-			body, _ = json.Marshal(map[string]any{"id": "re_" + strconv.Itoa(l.n), "status": "succeeded"})
+			row := map[string]any{"id": "re_" + strconv.Itoa(l.n), "status": "succeeded", "amount": amt, "payment_intent": pi,
+				"metadata": map[string]string{"ut_refund_key": q.Get("metadata[ut_refund_key]")}}
+			l.made = append(l.made, row)
+			body, _ = json.Marshal(row)
+			if step == "500done" {
+				body, status = []byte(`{"error":{"type":"api_error"}}`), 500
+			}
 		}
 		if idemKey != "" {
-			l.byKey[idemKey] = body
+			l.byKey[idemKey], l.status[idemKey] = body, status
 		}
+	}
+	if step == "lost" {
+		return nil, 0, false
 	}
 	if l.loseReplies > 0 {
 		l.loseReplies--
 		return nil, 0, false
 	}
-	return body, 200, true
+	return body, status, true
 }
 
 func refundEvent(amount int64, legs ...origPayment) eventPayload {
@@ -80,7 +133,7 @@ func TestPartialRefundLostReplyIsNotRefundedTwice(t *testing.T) {
 	kv, links := memKV{}, linkStore{blobs: newFakeBlobs()}
 	_, r1 := refundSale(api, kv, links, p)
 	id, r2 := refundSale(api, kv, links, p)
-	if r1 != "network_error" || r2 != "" || id == "" {
+	if r1 != "outcome_unknown" || r2 != "" || id == "" {
 		t.Fatalf("got %q / %q / %q", r1, r2, id)
 	}
 	if api.refunded["pi_sale"] != 500 {

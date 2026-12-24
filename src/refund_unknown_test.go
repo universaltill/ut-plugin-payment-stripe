@@ -1,0 +1,285 @@
+package main
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+// A refund whose result is not known must never be reported as refused: the
+// till unlocks the sale on any reason but the three below (refundDeclineKey in
+// universal-till refund_page.go), gives the next try a new id, and a new id is
+// a second refund. Against a fake of Stripe's documented behaviour.
+
+// till is the till's side of that rule for one sale.
+type till struct {
+	t       *testing.T
+	refund  func(p eventPayload) (string, string)
+	id      int
+	open    bool // the refund is locked to the current id
+	done    bool
+	reasons []string
+}
+
+func mayHaveMoved(reason string) bool {
+	return reason == "refund_outcome_unknown" || reason == "outcome_unknown" || reason == "refund_partial"
+}
+
+// tap is one press on Refund.
+func (l *till) tap(p eventPayload) {
+	if l.done {
+		return
+	}
+	if !l.open {
+		l.id++
+	}
+	p.EventID = "evt-" + string(rune('0'+l.id))
+	_, reason := l.refund(p)
+	l.reasons = append(l.reasons, reason)
+	l.done, l.open = reason == "", mayHaveMoved(reason)
+}
+
+func askLeg(ref string, amount, refund int64) origPayment {
+	return origPayment{TransactionRef: ref, Amount: amount, RefundAmount: &refund}
+}
+
+func refundShapes() map[string]eventPayload {
+	return map[string]eventPayload{
+		"full":    refundEvent(1250, origPayment{TransactionRef: "pi_A", Amount: 1250}),
+		"partial": refundEvent(500, origPayment{TransactionRef: "pi_A", Amount: 1250}),
+		"split":   refundEvent(900, askLeg("pi_A", 1250, 500), askLeg("pi_B", 1250, 400)),
+		// Older tills name no amount per payment: the plugin picks one.
+		"old split": refundEvent(500, origPayment{TransactionRef: "pi_A", Amount: 1250}, origPayment{TransactionRef: "pi_B", Amount: 1250}),
+	}
+}
+
+func TestARefundIsPaidOnceWhateverHappensToTheAnswer(t *testing.T) {
+	for shape, p := range refundShapes() {
+		for name, script := range map[string][]string{
+			"lost answer":                {"lost"},
+			"request lost":               {"drop"},
+			"5xx, refunded":              {"500done"},
+			"5xx, not refunded":          {"500"},
+			"429":                        {"429"},
+			"409":                        {"409"},
+			"second leg lost":            {"ok", "lost"},
+			"second leg 5xx, refunded":   {"ok", "500done"},
+			"lost, then the key revoked": {"lost", "401"},
+			"lost, then 429":             {"lost", "429"},
+			"5xx twice":                  {"500done", "500done"},
+		} {
+			api := newLedger(map[string]int64{"pi_A": 1250, "pi_B": 1250})
+			api.script = script
+			kv, links := memKV{}, linkStore{blobs: newFakeBlobs()}
+			l := &till{t: t, refund: func(p eventPayload) (string, string) { return refundSale(api, kv, links, p) }}
+			for range 4 {
+				l.tap(p)
+			}
+			paid := api.refunded["pi_A"] + api.refunded["pi_B"]
+			if paid > p.Amount {
+				t.Errorf("%s, %s: PAID %d for a refund of %d, the till was told %q", shape, name, paid, p.Amount, l.reasons)
+			}
+			if l.done && paid != p.Amount {
+				t.Errorf("%s, %s: reported done with %d of %d", shape, name, paid, p.Amount)
+			}
+			if name != "5xx, not refunded" && !l.done {
+				t.Errorf("%s, %s: never finished: %q", shape, name, l.reasons)
+			}
+		}
+	}
+}
+
+func TestRefundWithoutAClearAnswerIsUnknown(t *testing.T) {
+	p := refundShapes()["partial"]
+	p.EventID = "evt-1"
+	for _, step := range []string{"lost", "drop", "500", "500done", "409", "429"} {
+		api := newLedger(map[string]int64{"pi_A": 1250})
+		api.script = []string{step}
+		if _, reason := refundSale(api, memKV{}, linkStore{blobs: newFakeBlobs()}, p); reason != "outcome_unknown" {
+			t.Errorf("%s: %q", step, reason)
+		}
+	}
+	for body, want := range map[string]string{
+		`{"id":"re_1","status":"requires_action"}`: "outcome_unknown", // made, not finished
+		`<html>`:                                 "outcome_unknown",
+		`{"error":{"type":"idempotency_error"}}`: "outcome_unknown", // this key was used before
+		`{"id":"re_1","status":"failed"}`:        "refund_failed",
+		`{"error":{"code":"charge_disputed"}}`:   "charge_disputed",
+	} {
+		api := &refundAPI{answers: map[string]string{"pi_A": body}}
+		if _, reason := refundSale(api, memKV{}, linkStore{blobs: newFakeBlobs()}, p); reason != want {
+			t.Errorf("%s: %q, want %q", body, reason, want)
+		}
+	}
+}
+
+// Stripe forgets a key after 24 hours or more. The same refund, pressed the
+// next day, must find the first one instead of paying again.
+func TestSameRefundAfterStripeForgotTheKey(t *testing.T) {
+	for shape, p := range refundShapes() {
+		api := newLedger(map[string]int64{"pi_A": 1250, "pi_B": 1250})
+		api.script = []string{"lost"}
+		kv, links := memKV{}, linkStore{blobs: newFakeBlobs()}
+		p.EventID = "evt-1"
+		refundSale(api, kv, links, p)
+		clear(api.byKey)
+		_, reason := refundSale(api, kv, links, p)
+		if paid := api.refunded["pi_A"] + api.refunded["pi_B"]; reason != "" || paid != p.Amount {
+			t.Errorf("%s: %q, paid %d of %d", shape, reason, paid, p.Amount)
+		}
+	}
+}
+
+// After an unknown result nothing is sent until Stripe's own list was read.
+func TestNoSecondRequestWhileTheFirstCannotBeLookedUp(t *testing.T) {
+	for _, getErr := range []int{-1, 401, 403, 500} {
+		api := newLedger(map[string]int64{"pi_A": 1250})
+		api.script = []string{"lost"}
+		kv, links := memKV{}, linkStore{blobs: newFakeBlobs()}
+		p := refundShapes()["partial"]
+		p.EventID = "evt-1"
+		refundSale(api, kv, links, p)
+		api.getErr = getErr
+		if _, reason := refundSale(api, kv, links, p); reason != "outcome_unknown" || api.posts != 1 {
+			t.Errorf("list answers %d: %q, %d requests", getErr, reason, api.posts)
+		}
+	}
+}
+
+// The till's process or the plugin was killed in the middle: the refund was
+// written down before it was sent.
+func TestRefundIsWrittenDownBeforeItIsSent(t *testing.T) {
+	kv := memKV{}
+	api := peekAPI{newLedger(map[string]int64{"pi_A": 1250}), func() {
+		if !refundIsOpen(kv, "evt-1") {
+			t.Error("sent before it was written down")
+		}
+	}}
+	p := refundShapes()["partial"]
+	p.EventID = "evt-1"
+	if _, reason := refundSale(api, kv, linkStore{blobs: newFakeBlobs()}, p); reason != "" || refundIsOpen(kv, "evt-1") {
+		t.Fatalf("%q, still open %v", reason, refundIsOpen(kv, "evt-1"))
+	}
+}
+
+type peekAPI struct {
+	inner stripeAPI
+	peek  func()
+}
+
+func (a peekAPI) call(method, path, form, idem string) ([]byte, int, bool) {
+	a.peek()
+	return a.inner.call(method, path, form, idem)
+}
+
+// A refusal before the refund code runs (no key, a bad host credential) says
+// nothing about the earlier try either.
+func TestRefusalAfterAnUnknownRefundStaysUnknown(t *testing.T) {
+	kv := memKV{}
+	setRefundOpen(kv, "evt-1", true)
+	for in, want := range map[string]string{"no_secret_key": "outcome_unknown", "refund_partial": "refund_partial"} {
+		if got := refundDecline(kv, "evt-1", in); got != want {
+			t.Errorf("%s: %q", in, got)
+		}
+	}
+	if got := refundDecline(kv, "evt-2", "no_secret_key"); got != "no_secret_key" {
+		t.Errorf("another refund: %q", got)
+	}
+}
+
+// A manager's Retry of a reversal uses a new id by design. It returns the
+// whole payment, so Stripe refuses a second one.
+func TestReversalRetriedUnderANewIDIsPaidOnce(t *testing.T) {
+	api := newLedger(map[string]int64{"pi_A": 1250})
+	api.script = []string{"lost"}
+	kv, links := memKV{}, linkStore{blobs: newFakeBlobs()}
+	p := eventPayload{Reversal: true, Amount: 1250, AuthorizeRequestID: "a", OriginalPayments: []origPayment{{TransactionRef: "pi_A", Amount: 1250}}}
+	for _, id := range []string{"reversal:a", "reversal:a:2", "reversal:a:3"} {
+		p.EventID = id
+		refundSale(api, kv, links, p)
+	}
+	if api.refunded["pi_A"] != 1250 {
+		t.Fatalf("paid %d", api.refunded["pi_A"])
+	}
+}
+
+// cloudBroker is the cloud's refund op as ut-cloud internal/stripeconnect
+// payments.go does it: one refund per refund_key, found again in Stripe's list.
+// The till derives the key from the refund's id.
+type cloudBroker struct {
+	brokerAPI
+	key    func() string
+	script []string
+	made   map[string]bool
+	paid   int64
+}
+
+func (b *cloudBroker) providerCall(_, _ string, body []byte) ([]byte, int32) {
+	var req struct {
+		Amount int64 `json:"amount_minor"`
+	}
+	_ = json.Unmarshal(body, &req)
+	step := "ok"
+	if len(b.script) > 0 {
+		step, b.script = b.script[0], b.script[1:]
+	}
+	if step != "ok" && step != "offline, done" && step != "provider_unavailable, done" && step != "host error, done" {
+		return []byte(`{"error":{"code":"` + step + `"}}`), 1
+	}
+	if !b.made[b.key()] {
+		if b.paid+req.Amount > 1250 { // more than what is left of the payment
+			return []byte(`{"error":{"code":"refund_exceeds"}}`), 1
+		}
+		b.made[b.key()] = true
+		b.paid += req.Amount
+	}
+	switch step {
+	case "offline, done":
+		return []byte(`{"error":{"code":"offline"}}`), 1
+	case "provider_unavailable, done":
+		return []byte(`{"error":{"code":"provider_unavailable"}}`), 1
+	case "host error, done":
+		return nil, -3
+	}
+	return []byte(`{"refund_id":"re_1","status":"succeeded"}`), 1
+}
+
+func TestABrokerRefundIsPaidOnceWhateverHappensToTheAnswer(t *testing.T) {
+	for _, script := range [][]string{
+		{"offline, done"}, {"provider_unavailable, done"}, {"host error, done"}, {"provider_unavailable"}, {"provider_busy"},
+		{"internal_error"}, {"http_502"}, {"failed"}, {"response_too_large"},
+		{"offline, done", "not_onboarded"}, {"offline, done", "device_role_forbidden"}, {"offline, done", "refund_limit_exceeded"},
+	} {
+		for _, amount := range []int64{1250, 500} {
+			kv := memKV{}
+			l := &till{t: t}
+			b := &cloudBroker{script: script, made: map[string]bool{}, key: func() string { return string(rune('0' + l.id)) }}
+			l.refund = func(p eventPayload) (string, string) { return tapRefund(b, kv, p) }
+			for range 4 {
+				l.tap(refundEvent(amount, origPayment{TransactionRef: "pi_A", Amount: 1250}))
+			}
+			if !l.done || b.paid != amount {
+				t.Errorf("%q: PAID %d for a refund of %d, the till was told %q", script, b.paid, amount, l.reasons)
+			}
+		}
+	}
+}
+
+func TestBrokerRefundAnswers(t *testing.T) {
+	for answer, want := range map[string]string{
+		`{"refund_id":"re_1","status":"failed"}`:          "refund_failed",
+		`{"refund_id":"re_1","status":"canceled"}`:        "refund_failed",
+		`{"refund_id":"re_1","status":"requires_action"}`: "outcome_unknown",
+		`{"refund_id":"re_1","status":"pending"}`:         "",
+		`{"status":"succeeded"}`:                          "outcome_unknown",
+		`{"error":{"code":"idempotency_mismatch"}}`:       "outcome_unknown", // a refund under this key exists
+		`{"error":{"code":"some_new_code"}}`:              "outcome_unknown",
+		`{"error":{"code":"refund_exceeds"}}`:             "refund_exceeds",
+		`{"error":{"code":"not_onboarded"}}`:              "not_onboarded",
+	} {
+		b, _ := newBroker()
+		b.refundAns = []string{answer}
+		if _, reason := tapRefund(b, memKV{}, eventPayload{Amount: 500, EventID: "e"}); reason != want {
+			t.Errorf("%s: %q, want %q", answer, reason, want)
+		}
+	}
+}

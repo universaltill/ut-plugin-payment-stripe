@@ -88,16 +88,22 @@ what it took (amount plus tip). Otherwise it declines before calling Stripe:
 reference) or `too_many_original_payments` (more than 16 legs). If a later leg
 fails after an earlier one was refunded, it declines `refund_partial`: tap
 Refund again on the same screen to finish, and do not refund the rest another
-way. A retry only helps when the failed leg hit a network or temporary error:
-Stripe replays a definite refusal (for example `amount_too_large`) under the
-same key, so then finish that leg in the Stripe Dashboard. The till shows its generic "declined" text until it reads this code for
-refunds. Each leg uses `Idempotency-Key: ut-refund-<event>-<PaymentIntent>-<amount>`,
-so a retry replays the legs already refunded instead of refunding them again.
-**Limit:** Stripe keeps idempotency keys for at least 24 hours; retrying the
-same refund screen after that can refund a partly done leg a second time, so
-finish a `refund_partial` the same day. Reversals ignore `refund_amount`. Per-leg
+way. A definite refusal (for example `amount_too_large`) does not go away with a
+retry: finish that leg in the Stripe Dashboard. Each leg uses
+`Idempotency-Key: ut-refund-<event>-<PaymentIntent>-<amount>`, so a retry replays
+the legs already refunded instead of refunding them again. Reversals ignore `refund_amount`. Per-leg
 refunds are tested against fakes of Stripe's documented behaviour, not a live
 account.
+
+### When Stripe gives no clear answer (v1.14.1)
+
+A lost answer, a Stripe 5xx, a 409 or a 429 on a refund is declined as
+`outcome_unknown`: the money may be on its way back. Tap Refund again on the
+**same** refund. The plugin then looks in Stripe's list of refunds first, reports
+the refund it finds, and sends nothing when it cannot read the list. A refund that
+Stripe answered with a 500 without making it stays unknown for as long as Stripe
+keeps that answer (at least 24 hours): check the Stripe Dashboard. Before v1.14.1
+such a refund was reported as declined, and the next try could pay it twice.
 
 ## Reader per call and reader state (v1.9.0, ut-docs#6566)
 

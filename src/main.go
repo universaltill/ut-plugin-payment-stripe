@@ -207,6 +207,7 @@ var (
 var (
 	persistResult = true
 	curEventID    string
+	refundEventID string // set for a .refund event (refundopen.go refundDecline)
 )
 
 // stripeCall performs one Stripe API request and returns the decoded response
@@ -274,6 +275,9 @@ func approveOutcome(amount int64, currency string, out outcome) {
 }
 
 func decline(amount int64, currency, reason string) {
+	if refundEventID != "" {
+		reason = refundDecline(pluginKV, refundEventID, reason)
+	}
 	fields := declineFields(amount, currency, reason)
 	if persistResult {
 		saveAuthorizeResult(pluginKV, fields, nil)
@@ -302,6 +306,9 @@ func main() {
 	ev := parseEvent(raw)
 	amount := ev.Payload.Amount
 	curEventID = ev.ID
+	if strings.HasSuffix(ev.Type, ".refund") {
+		refundEventID = ev.ID
+	}
 
 	// The Connect Stripe panel (slot payments.providers): view + action asks.
 	if strings.HasPrefix(ev.Type, "ui.") {
