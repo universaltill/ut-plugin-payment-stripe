@@ -14,8 +14,9 @@ finishes if Stripe approves (a decline leaves the basket intact).
   `no_reader_chosen` and nothing is charged** (v1.11.0): a shop that expects a
   card tap never silently takes a fake payment.
 - **Test card without a reader** (`stripe_test_card_without_reader`, global, off by
-  default) — testing only. When on AND the key is `sk_test_`/`rk_test_`, a sale with
-  no reader is charged to Stripe's test card (see Test mode). A live key never uses it.
+  default) — testing only. When on AND the key is `sk_test_`/`rk_test_` (or the till connected through the
+  Stripe App in test mode), a sale with no reader is charged to Stripe's test card
+  (see Test mode). A live key or a live connection never uses it.
 
 Each field shows its name and a help line on the settings page (the setting key
 shows on hover). A wrong, revoked or expired secret key declines every payment
@@ -140,8 +141,8 @@ and `authorize` (the process-payment-intent path). Rules:
   `host_mode`; an unusable one (spaces or control characters, over 512 chars,
   no mode) answers `invalid_host_credential`, with **no** fallback to the
   setting key (that could be for another mode).
-- The `sk_`/`rk_` prefix is not required for it (a token has none). The
-  test-card setting still needs an `sk_test_`/`rk_test_` setting key.
+- The `sk_`/`rk_` prefix is not required for it (a token has none). For
+  the test-card setting `host_mode` `test` decides, never the token's look.
 - `list` rows carry `livemode`. A reader whose `livemode` differs from
   `host_mode` (or has none) refuses the whole answer with
   `{"readers":[],"error":"reader_mode_mismatch"}`.
@@ -156,6 +157,14 @@ Refunds still go by the original charge (`transaction_ref`). A `reader_id` on
 `original_payments[]` is accepted and ignored: a removed or offline reader
 never blocks a refund. Amounts stay integer minor units; reader ids are logged
 masked (last 4) at most.
+
+## More Stripe features (v1.14.0, not switched on)
+
+Holds with a later capture, card lines on the receipt, tip choices, the basket on
+the reader, a cancel button and questions on the reader are built but **off**
+(`stripe_capabilities_preview`, hidden). They were tested only against a fake made
+from Stripe's public documentation. What exists, what is missing and what the till
+must do: `docs/stripe-capabilities.md`.
 
 ## Testing against a simulated reader (v1.10.1, ut-docs#7081)
 

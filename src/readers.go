@@ -98,6 +98,7 @@ func oneReaderState(api stripeAPI, ref string) readerState {
 	var r struct {
 		Status string `json:"status"`
 		Action *struct {
+			Type   string `json:"type"`
 			Status string `json:"status"`
 		} `json:"action"`
 	}
@@ -109,7 +110,8 @@ func oneReaderState(api stripeAPI, ref string) readerState {
 	// in_progress action is a payment still on the reader: a finished one made
 	// every reader "busy" after its first payment. An action with no readable
 	// status is treated as in progress (fail safe: the cashier may still pick).
-	hasAction := r.Action != nil && (r.Action.Status == "" || r.Action.Status == "in_progress")
+	// A cart on display stays in_progress while it shows and is no payment.
+	hasAction := r.Action != nil && r.Action.Type != actionDisplay && (r.Action.Status == "" || r.Action.Status == "in_progress")
 	switch r.Status {
 	case "offline":
 		rs.State = "offline"

@@ -1,7 +1,7 @@
 package main
 
-// Read/act hooks that need no core change and no plugin storage (card #8550
-// slices of epic #8546). Each answers one JSON object on stdout, exit 0:
+// Capability hooks without plugin storage (card #8550, epic #8546; the shapes
+// are in docs/stripe-capabilities.md). Each answers one JSON object on stdout, exit 0:
 // {"ok":true,...} or {"ok":false,"error":"<code>"}. Untagged, covered by
 // caps_hooks_test.go against capfake_test.go (loopback built from Stripe's
 // documented API; not a recording).
@@ -15,8 +15,8 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -32,6 +32,9 @@ const (
 	maxDescRunes = 60 // [U] same
 	maxCartMinor = 99_999_999
 )
+
+// nowFn is the wall clock; tests replace it.
+var nowFn = time.Now
 
 func hookOK(extra map[string]any) []byte {
 	m := map[string]any{"ok": true}
@@ -146,64 +149,40 @@ func receiptAnswer(api stripeAPI, p eventPayload) []byte {
 		if status != 200 {
 			return hookFail(apiReason(status, body), nil)
 		}
+		if i, ok := parsePI(body); ok && i.Livemode != nil && !*i.Livemode {
+			return hookOK(map[string]any{"sent": false, "test_mode": true})
+		}
 		return hookOK(map[string]any{"sent": true})
 	}
-	body, status, ok := api.call("GET", "/v1/payment_intents/"+ref+"?expand[]=latest_charge", "", "")
-	if !ok {
-		return hookFail("network_error", nil)
+	i, reason := readPI(api, ref)
+	if reason != "" {
+		return hookFail(reason, nil)
 	}
-	if status != 200 {
-		return hookFail(apiReason(status, body), nil)
-	}
-	var pi struct {
-		Charge struct {
-			Details struct {
-				Card struct {
-					Brand      string `json:"brand"`
-					Last4      string `json:"last4"`
-					ReadMethod string `json:"read_method"`
-					Receipt    struct {
-						AccountType string `json:"account_type"`
-						AppName     string `json:"application_preferred_name"`
-						AID         string `json:"dedicated_file_name"`
-						ARC         string `json:"authorization_response_code"`
-						Cryptogram  string `json:"application_cryptogram"`
-						TVR         string `json:"terminal_verification_results"`
-						TSI         string `json:"transaction_status_information"`
-					} `json:"receipt"`
-				} `json:"card_present"`
-			} `json:"payment_method_details"`
-		} `json:"latest_charge"`
-	}
-	// latest_charge is an id string when it was not expanded: unmarshal fails
-	// for the struct, which is the "no details" answer.
-	if json.Unmarshal(body, &pi) != nil {
-		return hookFail("no_card_details", nil)
-	}
-	cp := pi.Charge.Details.Card
-	r := cp.Receipt
+	r := i.Card.Receipt
 	card := map[string]any{}
-	put := func(k, v string, max int) {
-		if c := cleanASCII(v, max); c != "" && c == strings.TrimSpace(v) {
-			card[k] = c
+	for _, f := range []struct {
+		key, val string
+		max      int
+	}{
+		{"brand", i.Card.Brand, 24}, {"read_method", i.Card.ReadMethod, 32}, {"account_type", r.AccountType, 24},
+		{"application_name", r.AppName, 32}, {"aid", r.AID, 32}, {"auth_code", r.AuthCode, 16}, {"arc", r.ARC, 8},
+		{"cryptogram", r.Cryptogram, 32}, {"verification", r.CVM, 32}, {"tvr", r.TVR, 16}, {"tsi", r.TSI, 8},
+	} {
+		if v := slipValue(f.val, f.max); v != "" {
+			card[f.key] = v
 		}
 	}
-	put("brand", cp.Brand, 24)
-	put("read_method", cp.ReadMethod, 32)
-	put("account_type", r.AccountType, 24)
-	put("application_name", r.AppName, 32)
-	put("aid", r.AID, 32)
-	put("arc", r.ARC, 8)
-	put("cryptogram", r.Cryptogram, 32)
-	put("tvr", r.TVR, 16)
-	put("tsi", r.TSI, 8)
-	if len(cp.Last4) == 4 && strings.Trim(cp.Last4, "0123456789") == "" {
-		card["last4"] = cp.Last4
+	if isLast4(i.Card.Last4) {
+		card["last4"] = i.Card.Last4
 	}
 	if len(card) == 0 {
 		return hookFail("no_card_details", nil)
 	}
-	return hookOK(map[string]any{"card": card})
+	extra := map[string]any{"card": card}
+	if t := cardSlip(i.Card); t != "" {
+		extra["receipt_text"] = t // the same lines as on the approve answer, for a reprint
+	}
+	return hookOK(extra)
 }
 
 // ---- customer display (set_reader_display) -------------------------------------
@@ -264,17 +243,34 @@ func cartForm(c *cartIn) (string, bool) {
 	return b.String(), true
 }
 
-// readerView is the part of a Terminal reader the display hook needs.
-func readerView(api stripeAPI, id string) (online bool, busy bool, loc string, reason string) {
+// readerNow is the part of a Terminal reader the hooks need.
+type readerNow struct {
+	online     bool
+	location   string
+	actionType string
+	running    bool // an action is in progress
+	body       []byte
+}
+
+// busy: an action is running that a new screen would disturb. A cart on display
+// is an action in progress too, but it is meant to be replaced.
+func (r readerNow) busy() bool { return r.running && r.actionType != actionDisplay }
+
+const actionDisplay = "set_reader_display"
+
+// readerView reads a reader. With a host mode a reader of the other mode is
+// refused (ADR-0260 s5).
+func readerView(api stripeAPI, id, hostMode string) (readerNow, string) {
 	body, status, ok := api.call("GET", "/v1/terminal/readers/"+id, "", "")
 	if !ok {
-		return false, false, "", "network_error"
+		return readerNow{}, "network_error"
 	}
 	if status != 200 {
-		return false, false, "", apiReason(status, body)
+		return readerNow{}, apiReason(status, body)
 	}
 	var r struct {
 		Status   string          `json:"status"`
+		Livemode *bool           `json:"livemode"`
 		Location json.RawMessage `json:"location"`
 		Action   *struct {
 			Type   string `json:"type"`
@@ -282,10 +278,17 @@ func readerView(api stripeAPI, id string) (online bool, busy bool, loc string, r
 		} `json:"action"`
 	}
 	if json.Unmarshal(body, &r) != nil {
-		return false, false, "", errStripe
+		return readerNow{}, errStripe
 	}
-	busy = r.Action != nil && r.Action.Type == "process_payment_intent" && r.Action.Status == "in_progress"
-	return r.Status == "online", busy, locationOf(r.Location), ""
+	if hostMode != "" && (r.Livemode == nil || !modeMatches(hostMode, *r.Livemode)) {
+		return readerNow{}, declineReaderModeMismatch
+	}
+	out := readerNow{online: r.Status == "online", location: locationOf(r.Location), body: body}
+	if r.Action != nil {
+		out.actionType = r.Action.Type
+		out.running = r.Action.Status == "" || r.Action.Status == "in_progress"
+	}
+	return out, ""
 }
 
 // displayAnswer: op "show" puts the cart on a smart reader's screen, op
@@ -308,27 +311,25 @@ func displayAnswer(api stripeAPI, p eventPayload) []byte {
 	default:
 		return hookFail("invalid_op", nil)
 	}
-	online, busy, _, reason := readerView(api, p.ReaderID)
+	rd, reason := readerView(api, p.ReaderID, p.HostMode)
 	switch {
 	case reason != "":
 		return hookFail(reason, nil)
-	case !online:
+	case !rd.online:
 		return hookFail("terminal_reader_offline", nil)
-	case busy:
+	case rd.busy():
 		return hookFail("reader_busy", nil)
 	}
 	path := "/v1/terminal/readers/" + p.ReaderID + "/set_reader_display"
 	if p.Op == "clear" {
+		// cancel_action stops whatever is on the reader, a payment that starts
+		// this moment too: send it only when a basket is showing.
+		if !rd.running || rd.actionType != actionDisplay {
+			return hookOK(nil)
+		}
 		path = "/v1/terminal/readers/" + p.ReaderID + "/cancel_action"
 	}
-	body, status, ok := api.call("POST", path, form, "")
-	if !ok {
-		return hookFail("network_error", nil)
-	}
-	if status != 200 {
-		return hookFail(apiReason(status, body), nil)
-	}
-	return hookOK(nil)
+	return posted(api.call("POST", path, form, ""))
 }
 
 // ---- disputes (read-back only) --------------------------------------------------
@@ -379,226 +380,6 @@ func disputesAnswer(api stripeAPI, p eventPayload) []byte {
 	return hookOK(map[string]any{"disputes": rows})
 }
 
-// ---- on-reader tipping configuration -----------------------------------------------
-
-// parseTipPercents reads "10,15,20" (comma separated whole numbers); anything
-// that is not a list of integers yields nil.
-func parseTipPercents(s string) []int {
-	var out []int
-	for _, f := range strings.Split(s, ",") {
-		n, err := strconv.Atoi(strings.TrimSpace(f))
-		if err != nil {
-			return nil
-		}
-		out = append(out, n)
-	}
-	return out
-}
-
-// validTipPercents: exactly three distinct whole percentages 1..100 (Stripe's
-// reader shows three suggestions).
-func validTipPercents(p []int) bool {
-	if len(p) != 3 {
-		return false
-	}
-	seen := map[int]bool{}
-	for _, n := range p {
-		if n < 1 || n > 100 || seen[n] {
-			return false
-		}
-		seen[n] = true
-	}
-	return true
-}
-
-func tipForm(cur string, pct []int) string {
-	var parts []string
-	for _, n := range pct {
-		parts = append(parts, fmt.Sprintf("tipping[%s][percentages][]=%d", cur, n))
-	}
-	return strings.Join(parts, "&")
-}
-
-// locationConfig returns the reader's location id and the configuration
-// assigned to it ("" = none), via GET reader and GET location.
-func locationConfig(api stripeAPI, readerID string) (loc, cfg, reason string) {
-	_, _, loc, reason = readerView(api, readerID)
-	if reason != "" {
-		return "", "", reason
-	}
-	if !locationIDRe.MatchString(loc) {
-		return "", "", "no_location"
-	}
-	body, status, ok := api.call("GET", "/v1/terminal/locations/"+loc, "", "")
-	if !ok {
-		return "", "", "network_error"
-	}
-	if status != 200 {
-		return "", "", apiReason(status, body)
-	}
-	var l struct {
-		Override json.RawMessage `json:"configuration_overrides"`
-	}
-	if json.Unmarshal(body, &l) != nil {
-		return "", "", errStripe
-	}
-	cfg = locationOf(l.Override) // an id string, or an expanded object
-	if cfg != "" && !configIDRe.MatchString(cfg) {
-		return "", "", errStripe
-	}
-	return loc, cfg, ""
-}
-
-// tippingAnswer: op "status" reads the tip percentages configured for the
-// reader's location in one currency (read-only); op "apply" sets three tip
-// percentages: it UPDATES the configuration already assigned to the location
-// (so a splash screen or offline settings set there are untouched), and only
-// when there is none creates one and assigns it. Changes reach readers within
-// minutes (docs: up to 10). The account default configuration is never touched.
-func tippingAnswer(api stripeAPI, p eventPayload, percents []int, currency string) []byte {
-	cur := strings.ToLower(strings.TrimSpace(currency))
-	if !validReaderID(p.ReaderID) {
-		return hookFail(declineInvalidReader, nil)
-	}
-	if !currencyCodeRe.MatchString(cur) {
-		return hookFail("currency_required", nil)
-	}
-	switch p.Op {
-	case "status":
-		_, cfg, reason := locationConfig(api, p.ReaderID)
-		if reason != "" {
-			return hookFail(reason, nil)
-		}
-		if cfg == "" {
-			return hookOK(map[string]any{"configured": false, "scope": "location"})
-		}
-		body, status, ok := api.call("GET", "/v1/terminal/configurations/"+cfg, "", "")
-		if !ok {
-			return hookFail("network_error", nil)
-		}
-		if status != 200 {
-			return hookFail(apiReason(status, body), nil)
-		}
-		var c struct {
-			Tipping map[string]struct {
-				Percentages []int `json:"percentages"`
-			} `json:"tipping"`
-		}
-		_ = json.Unmarshal(body, &c)
-		pc := c.Tipping[cur].Percentages
-		if len(pc) == 0 {
-			return hookOK(map[string]any{"configured": false, "scope": "location"})
-		}
-		return hookOK(map[string]any{"configured": true, "scope": "location", "percentages": pc})
-	case "apply":
-		if len(p.TipPercents) > 0 {
-			percents = p.TipPercents
-		}
-		if !validTipPercents(percents) {
-			return hookFail("invalid_tip_percents", nil)
-		}
-		loc, cfg, reason := locationConfig(api, p.ReaderID)
-		if reason != "" {
-			return hookFail(reason, nil)
-		}
-		form := tipForm(cur, percents)
-		if cfg != "" {
-			body, status, ok := api.call("POST", "/v1/terminal/configurations/"+cfg, form, "")
-			if !ok {
-				return hookFail("network_error", nil)
-			}
-			if status != 200 {
-				return hookFail(apiReason(status, body), nil)
-			}
-			return hookOK(map[string]any{"created": false})
-		}
-		key := fmt.Sprintf("ut-tipcfg-%s-%s-%d-%d-%d", loc, cur, percents[0], percents[1], percents[2])
-		body, status, ok := api.call("POST", "/v1/terminal/configurations", form, key)
-		if !ok {
-			return hookFail("network_error", nil)
-		}
-		var created struct {
-			ID string `json:"id"`
-		}
-		_ = json.Unmarshal(body, &created)
-		if status != 200 || !configIDRe.MatchString(created.ID) {
-			return hookFail(apiReason(status, body), nil)
-		}
-		body, status, ok = api.call("POST", "/v1/terminal/locations/"+loc, "configuration_overrides="+created.ID, "")
-		if !ok {
-			return hookFail("network_error", nil)
-		}
-		if status != 200 {
-			return hookFail(apiReason(status, body), nil)
-		}
-		return hookOK(map[string]any{"created": true})
-	}
-	return hookFail("invalid_op", nil)
-}
-
-// ---- capture / release of a held authorisation -----------------------------------------
-
-// captureAnswer captures (or, with release, cancels) a PaymentIntent held by
-// manual capture. Amount > 0 captures that much (documented amount_to_capture,
-// the rest of the hold is released). The real state is read back and reported;
-// a hold is never cancelled by the capture hook, and release never touches a
-// PaymentIntent that is not waiting for capture.
-func captureAnswer(api stripeAPI, p eventPayload, release bool) []byte {
-	ref := p.TransactionRef
-	if !validPIRef(ref) {
-		return hookFail("invalid_transaction_ref", nil)
-	}
-	if p.Amount < 0 {
-		return hookFail("invalid_amount", nil)
-	}
-	read := func() (string, string) {
-		body, status, ok := api.call("GET", "/v1/payment_intents/"+ref, "", "")
-		if !ok {
-			return "", "network_error"
-		}
-		if status != 200 {
-			return "", apiReason(status, body)
-		}
-		var s struct {
-			Status string `json:"status"`
-		}
-		_ = json.Unmarshal(body, &s)
-		return cleanASCII(s.Status, 40), ""
-	}
-	if release {
-		st, reason := read()
-		if reason != "" {
-			return hookFail(reason, nil)
-		}
-		if st != "requires_capture" {
-			return hookFail("not_held", map[string]any{"status": st})
-		}
-		api.call("POST", "/v1/payment_intents/"+ref+"/cancel", "", "")
-		st, reason = read()
-		if reason != "" {
-			return hookFail(reason, nil)
-		}
-		if st != "canceled" {
-			return hookFail("outcome_unknown", map[string]any{"status": st})
-		}
-		return hookOK(map[string]any{"status": st})
-	}
-	form, key := "", "ut-cap-"+ref
-	if p.Amount > 0 {
-		form = fmt.Sprintf("amount_to_capture=%d", p.Amount)
-		key = fmt.Sprintf("%s-%d", key, p.Amount)
-	}
-	api.call("POST", "/v1/payment_intents/"+ref+"/capture", form, key)
-	st, reason := read()
-	if reason != "" {
-		return hookFail(reason, nil)
-	}
-	if st != "succeeded" {
-		return hookFail(declineCaptureFailed, map[string]any{"status": st})
-	}
-	return hookOK(map[string]any{"status": st})
-}
-
 // ---- routing ---------------------------------------------------------------------------
 
 // Capability hook kinds: the last segment of the event type
@@ -611,9 +392,10 @@ const (
 	hookTipping  = "tipping"
 	hookCapture  = "capture"
 	hookRelease  = "release"
+	hookIncr     = "increment"
+	hookInputs   = "inputs"
 
 	captureManual = "manual"
-	tipModeOff    = "off"
 )
 
 // capHookKind returns the kind for payment.stripe.<kind> events, else "".
@@ -623,7 +405,7 @@ func capHookKind(evType string) string {
 		return ""
 	}
 	switch k := strings.TrimPrefix(evType, prefix); k {
-	case hookReceipt, hookDisplay, hookDisputes, hookTipping, hookCapture, hookRelease:
+	case hookReceipt, hookDisplay, hookDisputes, hookTipping, hookCapture, hookRelease, hookIncr, hookInputs:
 		return k
 	}
 	return ""
@@ -642,9 +424,16 @@ func capHookRun(kind string, api stripeAPI, p eventPayload, tipPercents, currenc
 	case hookTipping:
 		return tippingAnswer(api, p, parseTipPercents(tipPercents), currency)
 	case hookCapture:
-		return captureAnswer(api, p, false)
+		if p.Op == "status" {
+			return holdStatusAnswer(api, p)
+		}
+		return captureAnswer(api, p)
 	case hookRelease:
-		return captureAnswer(api, p, true)
+		return releaseAnswer(api, p)
+	case hookIncr:
+		return incrementAnswer(api, p)
+	case hookInputs:
+		return inputsAnswer(api, p)
 	}
 	return hookFail("invalid_op", nil)
 }

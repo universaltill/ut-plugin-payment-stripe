@@ -252,25 +252,19 @@ const (
 	declined = 2 // non-zero exit → the till declines the tender (basket kept)
 )
 
-func approve(amount int64, currency, authCode string) { approveWithTip(amount, currency, authCode, 0) }
+func approve(amount int64, currency, authCode string) {
+	approveOutcome(amount, currency, outcome{approved: true, authCode: authCode})
+}
 
-// approveWithTip reports an on-reader tip as tip_amount (minor units), omitted
-// when zero so every other approval is byte-for-byte unchanged. Core reads it
-// off the authorize answer (same contract as the SumUp plugin).
-func approveWithTip(amount int64, currency, authCode string, tip int64) {
-	fields := map[string]any{
-		"provider": "stripe", "amount": amount, "currency": currency,
-		"outcome": "approved", "auth_code": authCode,
-	}
-	if tip > 0 {
-		fields["tip_amount"] = tip
-	}
+// approveOutcome prints the approve answer (answer.go) and exits 0.
+func approveOutcome(amount int64, currency string, out outcome) {
+	fields, authCode := approvedFields(amount, currency, out), out.authCode
 	if persistResult {
 		// transaction_ref: core stores it with the sale and hands it back on a
 		// refund (ut-docs#6438); auth_code keeps its meaning.
 		fields["transaction_ref"] = authCode
-		saveAuthorizeResult(pluginKV, fields, &recentEntry{
-			ID: curEventID, Ref: authCode, Amount: amount, Tip: tip, At: time.Now().Unix(),
+		saveAuthorizeResult(pluginKV, storedFields(fields), &recentEntry{
+			ID: curEventID, Ref: authCode, Amount: amount, Tip: out.tip, At: time.Now().Unix(),
 		})
 	}
 	result, _ := json.Marshal(fields)
@@ -320,6 +314,11 @@ func main() {
 	if strings.HasSuffix(ev.Type, ".requested") {
 		settleSale(pluginKV, pluginLinks, ev.Payload, time.Now())
 		os.Exit(0)
+	}
+	// A hold this call cannot keep is refused before any provider call: it must
+	// never turn into a charge (holds.go).
+	if holdRefused(ev.Type, ev.Payload, capsHooksEnabled(setting)) {
+		decline(amount, "", declineHoldNotSupported)
 	}
 	// Tap to Pay on iPhone entry (stripe_tap): no Stripe key, everything goes
 	// through core's broker. Must run before the no_secret_key decline below.
@@ -380,17 +379,21 @@ func main() {
 			requestID: ev.ID, amount: amount, start: start,
 		}
 		// Dark gate (darkgate.go): legacy options while the preview is off.
-		opts := capsOptions(setting, ev.Payload.Email)
+		opts := capsOptions(setting, ev.Payload)
 		applyCaps(c, opts)
 		if out := c.run(); out.approved {
-			approveWithTip(amount, currency, out.authCode, reportedTip(out, opts))
+			out.tip = reportedTip(out, opts)
+			approveOutcome(amount, currency, out)
 		} else {
 			decline(amount, currency, out.reason)
 		}
 	}
 	// No reader id: decline no_reader_chosen, unless the explicit test-card
 	// setting is on with a test key (noreader.go).
-	if id, reason := chargeWithoutReader(hostStripe{sk: sk}, sk, setting("stripe_test_card_without_reader"), currency, amount); reason == "" {
+	if ev.Payload.Hold {
+		decline(amount, currency, declineNoReaderChosen) // the test card has no hold
+	}
+	if id, reason := chargeWithoutReader(hostStripe{sk: sk}, sk, hostMode, setting("stripe_test_card_without_reader"), currency, amount, ev.ID); reason == "" {
 		approve(amount, currency, id)
 	} else {
 		decline(amount, currency, hostKeyReason(reason, hostMode))

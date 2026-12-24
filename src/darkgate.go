@@ -20,13 +20,14 @@ const (
 
 // capsOpts are the terminal charger's capability options.
 type capsOpts struct {
-	manual, tipOff, customerCancel, reportTip bool
-	receiptEmail                              string
+	manual, tipOff, customerCancel, reportTip, hold, slip, tillTip bool
+	tipEligible                                                    *int64
+	receiptEmail                                                   string
 }
 
 // capsOptions reads the capability settings, or the legacy zero value while
 // the preview is off.
-func capsOptions(get func(string) string, email string) capsOpts {
+func capsOptions(get func(string) string, p eventPayload) capsOpts {
 	if !truthy(get(capsFlagSetting)) {
 		return capsOpts{}
 	}
@@ -35,7 +36,11 @@ func capsOptions(get func(string) string, email string) capsOpts {
 		tipOff:         get("stripe_tip_mode") == tipModeOff,
 		customerCancel: truthy(get("stripe_customer_cancel")),
 		reportTip:      true,
-		receiptEmail:   email,
+		receiptEmail:   p.Email,
+		hold:           p.Hold,
+		slip:           true,
+		tillTip:        p.Tip > 0,
+		tipEligible:    p.TipEligible,
 	}
 }
 
@@ -51,6 +56,7 @@ func connectEnabled(get func(string) string) bool { return truthy(get(connectFla
 // applyCaps sets the charger's capability options (the zero value while dark).
 func applyCaps(c *terminalCharger, o capsOpts) {
 	c.manual, c.tipOff, c.customerCancel, c.receiptEmail = o.manual, o.tipOff, o.customerCancel, o.receiptEmail
+	c.hold, c.slip, c.tillTip, c.tipEligible = o.hold, o.slip, o.tillTip, o.tipEligible
 }
 
 // reportedTip is the tip_amount for an approval: 0 (omitted) while dark.
