@@ -10,14 +10,15 @@ package main
 //   - The same request id may come more than once, also when nothing is open:
 //     that is not an error.
 //   - It is written down first (key "cancels", last 8), because the authorize
-//     may not have stored its payment yet. An authorize that started before the
-//     cancel then never puts its payment on the reader, and stops it if it is
-//     there. One that starts later is a new try and ignores it.
+//     may not have stored its payment yet. The mark names the try: the request id
+//     and its attempt counter Seq, which is also in the Idempotency-Key. That try
+//     never puts its payment on the reader, and stops it if it is there. A try that
+//     ended for certain moves Seq on, so the next Pay is not touched.
+//   - It cancels the PaymentIntent only while it still waits for a card
+//     (requires_payment_method, requires_confirmation, requires_action): a cancel
+//     on requires_capture would release an approved hold.
 
-import (
-	"encoding/json"
-	"time"
-)
+import "encoding/json"
 
 const (
 	cancelsKey = "cancels"
@@ -25,8 +26,8 @@ const (
 )
 
 type cancelEntry struct {
-	ID string `json:"id"`
-	At int64  `json:"at"` // unix seconds
+	ID  string `json:"id"`
+	Seq int    `json:"seq"` // the try (attemptEntry.Seq)
 }
 
 func loadCancels(kv kvStore) []cancelEntry {
@@ -35,15 +36,15 @@ func loadCancels(kv kvStore) []cancelEntry {
 	return list
 }
 
-// noteCancel writes down that request id was asked to stop at now.
-func noteCancel(kv kvStore, id string, now time.Time) error {
+// noteCancel writes down that try seq of request id was asked to stop.
+func noteCancel(kv kvStore, id string, seq int) error {
 	list := make([]cancelEntry, 0, maxCancels)
 	for _, e := range loadCancels(kv) {
 		if e.ID != id {
 			list = append(list, e)
 		}
 	}
-	list = append(list, cancelEntry{ID: id, At: now.Unix()})
+	list = append(list, cancelEntry{ID: id, Seq: seq})
 	if len(list) > maxCancels {
 		list = list[len(list)-maxCancels:]
 	}
@@ -51,13 +52,13 @@ func noteCancel(kv kvStore, id string, now time.Time) error {
 	return kv.put(cancelsKey, b)
 }
 
-// cancelAsked: request id was asked to stop at or after since.
-func cancelAsked(kv kvStore, id string, since time.Time) bool {
+// cancelAsked: try seq of request id was asked to stop.
+func cancelAsked(kv kvStore, id string, seq int) bool {
 	if id == "" {
 		return false
 	}
 	for _, e := range loadCancels(kv) {
-		if e.ID == id && e.At >= since.Unix() {
+		if e.ID == id && e.Seq == seq {
 			return true
 		}
 	}
@@ -66,14 +67,10 @@ func cancelAsked(kv kvStore, id string, since time.Time) bool {
 
 // cancelAnswer handles one cancel. api is nil when there is no usable
 // credential: then it is only written down.
-func cancelAnswer(api stripeAPI, kv kvStore, now time.Time, p eventPayload) []byte {
+func cancelAnswer(api stripeAPI, kv kvStore, p eventPayload) []byte {
 	id := p.AuthorizeRequestID
 	if !searchableID.MatchString(id) {
 		return hookFail("invalid_request_id", nil)
-	}
-	werr := noteCancel(kv, id, now)
-	if werr != nil {
-		logf("stripe: cancel: could not write it down (%v)", werr)
 	}
 	list, err := readAttempts(kv)
 	if err != nil {
@@ -85,6 +82,10 @@ func cancelAnswer(api stripeAPI, kv kvStore, now time.Time, p eventPayload) []by
 		if e.ID == id {
 			rec = e
 		}
+	}
+	werr := noteCancel(kv, id, rec.Seq)
+	if werr != nil {
+		logf("stripe: cancel: could not write it down (%v)", werr)
 	}
 	if !rec.open() || !validPIRef(rec.Ref) || api == nil {
 		if werr != nil {
@@ -98,9 +99,30 @@ func cancelAnswer(api stripeAPI, kv kvStore, now time.Time, p eventPayload) []by
 			api.call("POST", "/v1/terminal/readers/"+rec.Reader+"/cancel_action", "", "")
 		}
 	}
+	if !waitsForCard(api, rec.Ref) {
+		logf("stripe: cancel: %s does not wait for a card, left as it is", maskRef(rec.Ref))
+		return hookOK(nil)
+	}
 	api.call("POST", "/v1/payment_intents/"+rec.Ref+"/cancel", "", "")
 	logf("stripe: cancel asked for %s", maskRef(rec.Ref))
 	return hookOK(nil)
+}
+
+// waitsForCard: Stripe shows pi waiting for a payment method or confirmation.
+// Anything else (held, paid, processing, cancelled, unreadable) is left alone.
+func waitsForCard(api stripeAPI, pi string) bool {
+	body, status, ok := api.call("GET", "/v1/payment_intents/"+pi, "", "")
+	var p struct {
+		Status string `json:"status"`
+	}
+	if !ok || status != 200 || json.Unmarshal(body, &p) != nil {
+		return false
+	}
+	switch p.Status {
+	case "requires_payment_method", "requires_confirmation", "requires_action":
+		return true
+	}
+	return false
 }
 
 // answerOK reads the "ok" of a hook answer.

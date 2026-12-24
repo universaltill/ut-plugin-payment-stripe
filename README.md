@@ -182,9 +182,18 @@ the payment comes from the running payment call or from `.status`.
 
 - It cancels only the payment of that request: the PaymentIntent on record, and the
   reader's prompt only while the reader shows that very payment.
-- It writes the cancel down first. A payment call that is still running then never sends
-  its payment to the reader, and stops it at the next look (about one second). A tap
-  that already went through stays paid. A later Pay is a new try and is not affected.
+- It writes the cancel down first, for this try of the request. A payment call that is
+  still running then never sends its payment to the reader, and stops it at the next look
+  (about one second). A tap that already went through stays paid. After a try that ended
+  for certain, the next Pay is a new try and is not affected.
+- It cancels the payment at Stripe only while it still waits for a card. An approved
+  hold, a payment that went through, or one it cannot read is left alone.
+- **When the cancel cannot be written down and there is no usable key** (the till refuses
+  the plugin's storage, and the key is missing or the shop is connected through the
+  Stripe App), the cancel is lost: the hook answers `cancel_not_recorded`, and the till
+  shows that it is cancelling until the payment call ends by itself. That takes at most
+  about 25 seconds: the customer's tap is approved, otherwise the payment ends with
+  `reader_timeout` and nothing is charged.
 - The same cancel may come more than once; that is not an error.
 - The payment then declines with `cancelled` (until v1.15.0: `canceled`, which the till
   does not list).

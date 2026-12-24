@@ -21,7 +21,7 @@ func cancelAt(t *testing.T, api stripeAPI, kv kvStore, now time.Time, p eventPay
 	if p.AuthorizeRequestID == "" {
 		p.AuthorizeRequestID = "att-1"
 	}
-	return answerMap(t, cancelAnswer(api, kv, now, p))
+	return answerMap(t, cancelAnswer(api, kv, p))
 }
 
 func TestCancelStopsTheReaderAndThePaymentOfThisRequest(t *testing.T) {
@@ -38,7 +38,7 @@ func TestCancelStopsTheReaderAndThePaymentOfThisRequest(t *testing.T) {
 	} {
 		kv := memKV{}
 		_ = putAttempt(kv, attemptEntry{ID: "att-1", Ref: "pi_1", Reader: "tmr_1"})
-		api := &oneStripe{answers: map[string]oneAnswer{getReader: c.reader, "POST": {200, `{"status":"canceled"}`}}}
+		api := &oneStripe{answers: map[string]oneAnswer{getReader: c.reader, getPI: {200, waiting}, "POST": {200, `{"status":"canceled"}`}}}
 		got := cancelAt(t, api, kv, now, eventPayload{ReaderID: "tmr_2"})
 		calls := strings.Join(api.calls, ", ")
 		if got["ok"] != true || !strings.Contains(calls, "POST /v1/payment_intents/pi_1/cancel") {
@@ -84,10 +84,9 @@ func TestACancelBeforeThePaymentIsKnownStopsIt(t *testing.T) {
 	if strings.Contains(strings.Join(api.calls, " "), "process_payment_intent") {
 		t.Errorf("sent to the reader: %v", api.calls)
 	}
-	// Ten minutes later the same request id is a new try.
-	clk.t = clk.t.Add(11 * time.Minute)
-	if cancelAsked(kv, "att-1", clk.t) {
-		t.Error("the cancel does not wear off")
+	// The try ended for certain: the next one of the same request id is not touched.
+	if e, _ := findAttempt(kv, "att-1"); e.Seq != 1 || cancelAsked(kv, "att-1", e.Seq) {
+		t.Errorf("the cancel reaches the next try: %+v", e)
 	}
 }
 
@@ -106,7 +105,7 @@ func TestTheRunningAuthorizeHonoursACancel(t *testing.T) {
 		c.api = hookStripe{f, func(method, path string) {
 			if method == "GET" && strings.HasPrefix(path, "/v1/payment_intents/") {
 				if polls++; polls == 3 {
-					_ = noteCancel(kv, "att-1", clk.t)
+					_ = noteCancel(kv, "att-1", 0)
 				}
 			}
 		}}
@@ -177,7 +176,7 @@ func TestTheBuiltPluginTakesACancel(t *testing.T) {
 			t.Errorf("%s: %s", c.name, h.answer)
 		}
 		// Written down whatever the key: the running authorize has its own.
-		if !cancelAsked(memKV(h.kv), "att-1", time.Unix(1_800_000_000, 0)) {
+		if !cancelAsked(memKV(h.kv), "att-1", 0) {
 			t.Errorf("%s: not written down", c.name)
 		}
 		if _, wrote := h.kv["last_txn"]; wrote {

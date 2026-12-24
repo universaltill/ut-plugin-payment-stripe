@@ -31,6 +31,7 @@ type wasmHost struct {
 	kv       map[string]string
 	kvFails  bool  // storage_set refuses
 	kvGetRC  int32 // storage_get answers this host code when not 0
+	blobRC   int32 // blob_get_open answers this host code when not 0
 	blobs    *fakeBlobs
 	stripe   *ledgerStripe
 	charges  stripeAPI // answers instead of stripe when set
@@ -150,6 +151,9 @@ func (h *wasmHost) hostModule(ctx context.Context) {
 		return 0
 	})
 	f("blob_get_open", func(_ context.Context, m api.Module, p, n uint32) int32 {
+		if h.blobRC != 0 {
+			return h.blobRC
+		}
 		v, found, err := h.blobs.get(get(m, p, n))
 		if err != nil {
 			return -2
