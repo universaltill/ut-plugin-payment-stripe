@@ -200,7 +200,7 @@ func (c *terminalCharger) charge() outcome {
 	if c.hold {
 		// Lets the shop raise the hold later when the card allows it
 		// (docs.stripe.com/terminal/features/incremental-authorizations).
-		form += "&payment_method_options[card_present][request_incremental_authorization_support]=true"
+		form += "&payment_method_options[card_present][request_incremental_authorization_support]=true&metadata[ut_hold]=1"
 	}
 	if validReceiptEmail(c.receiptEmail) {
 		form += "&receipt_email=" + url.QueryEscape(c.receiptEmail)

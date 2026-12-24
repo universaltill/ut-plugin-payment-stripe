@@ -135,6 +135,7 @@ type eventPayload struct {
 	ReaderID           string   `json:"reader_id"`     // ut-docs#6566: per-call reader (authorize)
 	ReaderKind         string   `json:"reader_kind"`   // display only
 	Op                 string   `json:"op"`            // payment.stripe.readers: "state"
+	Kind               string   `json:"kind"`          // payment.stripe.status: authorize, capture or release
 	Readers            []string `json:"readers"`       // payment.stripe.readers: refs to check
 	LocationID         string   `json:"location_id"`   // payment.stripe.readers op "list": optional tml_ filter
 	Email              string   `json:"email"`         // payment.stripe.receipt op "send"; authorize: receipt_email (never logged)

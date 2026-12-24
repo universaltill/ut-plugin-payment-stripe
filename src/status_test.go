@@ -1,0 +1,276 @@
+//go:build !wasip1
+
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+)
+
+// payment.stripe.status (ut-docs reference/payment-provider-contract.md A).
+
+func pi(id, status string, received, tip int64, more string) string {
+	return fmt.Sprintf(`{"id":%q,"status":%q,"currency":"gbp","amount":%d,"amount_received":%d,"amount_details":{"tip":{"amount":%d}},"metadata":{"ut_request_id":"att-1"}%s}`,
+		id, status, max(received, 1250), received, tip, more)
+}
+
+const (
+	searchPI  = "GET /v1/payment_intents/search"
+	heldMeta  = `{"id":"pi_1","status":"requires_capture","currency":"gbp","amount":5000,"amount_capturable":5000,"metadata":{"ut_request_id":"att-1","ut_hold":"1"},"latest_charge":{"created":1700000000,"payment_method_details":{"card_present":{"capture_before":1700100000}}}}`
+	plainHeld = `{"id":"pi_1","status":"requires_capture","currency":"gbp","amount":5000,"amount_capturable":5000,"metadata":{"ut_request_id":"att-1"}}`
+)
+
+func askStatus(t *testing.T, api *oneStripe, kv kvStore, p eventPayload) map[string]any {
+	t.Helper()
+	if p.Kind == "" {
+		p.Kind = "authorize"
+	}
+	if p.AuthorizeRequestID == "" {
+		p.AuthorizeRequestID = "att-1"
+	}
+	before := fmt.Sprint(kv)
+	ans := answerMap(t, statusAnswer(api, kv, &fakeClock{t: time.Unix(1_700_000_000, 0)}, p, "", true))
+	for _, c := range api.calls {
+		if !strings.HasPrefix(c, "GET ") {
+			t.Errorf("not read only: %s", c)
+		}
+	}
+	if fmt.Sprint(kv) != before {
+		t.Errorf("status wrote to storage")
+	}
+	return ans
+}
+
+func TestStatusOfAPaymentOnRecord(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		answer  oneAnswer
+		outcome string
+		tip     float64
+	}{
+		{"paid", oneAnswer{200, pi("pi_1", "succeeded", 1250, 0, "")}, "approved", 0},
+		{"paid with a tip on the reader", oneAnswer{200, pi("pi_1", "succeeded", 1400, 150, "")}, "approved", 150},
+		{"paid, amount does not match", oneAnswer{200, pi("pi_1", "succeeded", 1400, 0, "")}, "pending", 0},
+		{"paid less", oneAnswer{200, pi("pi_1", "succeeded", 1000, 0, "")}, "pending", 0},
+		{"paid, other currency", oneAnswer{200, strings.Replace(pi("pi_1", "succeeded", 1250, 0, ""), "gbp", "eur", 1)}, "pending", 0},
+		{"cancelled", oneAnswer{200, pi("pi_1", "canceled", 0, 0, "")}, "cancelled", 0},
+		{"still on the reader", oneAnswer{200, pi("pi_1", "requires_payment_method", 0, 0, `,"last_payment_error":{"code":"card_declined"}`)}, "pending", 0},
+		{"processing", oneAnswer{200, pi("pi_1", "processing", 0, 0, "")}, "pending", 0},
+		{"a new state", oneAnswer{200, pi("pi_1", "later", 0, 0, "")}, "pending", 0},
+		{"authorised, not a hold", oneAnswer{200, plainHeld}, "pending", 0},
+		{"gone", oneAnswer{404, `{"error":{"code":"resource_missing"}}`}, "pending", 0},
+		{"5xx", oneAnswer{500, "{}"}, "pending", 0},
+		{"401", oneAnswer{401, "{}"}, "pending", 0},
+		{"429", oneAnswer{429, "{}"}, "pending", 0},
+		{"not JSON", oneAnswer{200, "<html>"}, "pending", 0},
+		{"no answer", oneAnswer{-1, ""}, "pending", 0},
+	} {
+		kv := memKV{}
+		openAttempt(kv, "att-1")
+		// A search would find nothing: a payment on record is never "not_found".
+		api := &oneStripe{answers: map[string]oneAnswer{getPI: c.answer, searchPI: {200, `{"data":[]}`}}}
+		got := askStatus(t, api, kv, eventPayload{Amount: 1250, Currency: "GBP"})
+		if got["outcome"] != c.outcome {
+			t.Errorf("%s: %v", c.name, got)
+			continue
+		}
+		if c.outcome == "approved" {
+			tip, _ := got["tip_amount"].(float64)
+			if got["amount"] != 1250.0 || got["transaction_ref"] != "pi_1" || tip != c.tip {
+				t.Errorf("%s: %v", c.name, got)
+			}
+		}
+	}
+}
+
+func TestStatusOfAHold(t *testing.T) {
+	for name, c := range map[string]struct {
+		body    string
+		amount  int64
+		outcome string
+		held    any
+	}{
+		"placed":           {heldMeta, 5000, "approved", true},
+		"another amount":   {heldMeta, 4000, "pending", nil},
+		"not a hold":       {plainHeld, 5000, "pending", nil},
+		"captured at once": {`{"id":"pi_1","status":"succeeded","currency":"gbp","amount":5000,"amount_received":5000,"metadata":{"ut_hold":"1"}}`, 5000, "approved", nil},
+	} {
+		kv := memKV{}
+		openAttempt(kv, "att-1")
+		got := askStatus(t, &oneStripe{answers: map[string]oneAnswer{getPI: {200, c.body}}}, kv, eventPayload{Amount: c.amount, Currency: "GBP"})
+		if got["outcome"] != c.outcome || got["held"] != c.held {
+			t.Errorf("%s: %v", name, got)
+		}
+		if c.held == true && got["expires_at"] != "2023-11-16T02:00:00Z" {
+			t.Errorf("%s: expires_at %v", name, got["expires_at"])
+		}
+	}
+}
+
+// Nothing on record (more than eight payments ago, or a till set up anew):
+// Stripe is searched by the request id the payment carries.
+func TestStatusFindsAPaymentThatIsNotOnRecord(t *testing.T) {
+	hit := func(id, req string) string { return fmt.Sprintf(`{"id":%q,"metadata":{"ut_request_id":%q}}`, id, req) }
+	paid, gone, open := pi("pi_1", "succeeded", 1250, 0, ""), pi("pi_2", "canceled", 0, 0, ""), pi("pi_2", "requires_payment_method", 0, 0, "")
+	for _, c := range []struct {
+		name    string
+		search  oneAnswer
+		second  string
+		id, ref string
+		outcome string
+	}{
+		{"one", oneAnswer{200, `{"data":[` + hit("pi_1", "att-1") + `]}`}, "", "", "", "approved"},
+		{"a cancelled try and a paid one", oneAnswer{200, `{"data":[` + hit("pi_2", "att-1") + "," + hit("pi_1", "att-1") + `]}`}, gone, "", "", "approved"},
+		{"only the cancelled one", oneAnswer{200, `{"data":[` + hit("pi_2", "att-1") + `]}`}, gone, "", "", "cancelled"},
+		{"a cancelled try and an open one", oneAnswer{200, `{"data":[` + hit("pi_2", "att-1") + "," + hit("pi_3", "att-1") + `]}`}, gone, "", "", "pending"},
+		{"open", oneAnswer{200, `{"data":[` + hit("pi_2", "att-1") + `]}`}, open, "", "", "pending"},
+		{"none", oneAnswer{200, `{"data":[]}`}, "", "", "", "not_found"},
+		{"of another sale", oneAnswer{200, `{"data":[` + hit("pi_1", "att-10") + `]}`}, "", "", "", "pending"},
+		{"more pages", oneAnswer{200, `{"data":[` + hit("pi_1", "att-1") + `],"has_more":true}`}, "", "", "", "pending"},
+		{"no list", oneAnswer{200, `{}`}, "", "", "", "pending"},
+		{"search refused", oneAnswer{403, `{"error":{"type":"invalid_request_error"}}`}, "", "", "", "pending"},
+		{"search down", oneAnswer{-1, ""}, "", "", "", "pending"},
+		{"an id that cannot be asked for", oneAnswer{200, `{"data":[]}`}, "", "att-1' OR status:'succeeded", "", "pending"},
+		{"core has the reference", oneAnswer{-1, ""}, "", "", "pi_1", "approved"},
+		{"core has another sale's reference", oneAnswer{-1, ""}, "", "att-2", "pi_1", "pending"},
+	} {
+		api := &oneStripe{answers: map[string]oneAnswer{getPI: {200, paid}, "GET /v1/payment_intents/pi_2": {200, c.second}, searchPI: c.search}}
+		got := askStatus(t, api, memKV{}, eventPayload{Amount: 1250, Currency: "GBP", AuthorizeRequestID: c.id, TransactionRef: c.ref})
+		if got["outcome"] != c.outcome {
+			t.Errorf("%s: %v (calls %v)", c.name, got, api.calls)
+		}
+	}
+	api := &oneStripe{answers: map[string]oneAnswer{searchPI: {200, `{"data":[]}`}}}
+	askStatus(t, api, memKV{}, eventPayload{Amount: 1250})
+	u, err := url.Parse(strings.TrimPrefix(api.calls[0], "GET "))
+	if err != nil || u.Query().Get("query") != `metadata["ut_request_id"]:"att-1"` {
+		t.Errorf("search %q (%v)", api.calls[0], err)
+	}
+}
+
+// A capture or a release whose answer was lost.
+func TestStatusOfACaptureAndARelease(t *testing.T) {
+	captured := `{"id":"pi_1","status":"succeeded","currency":"gbp","amount":5000,"amount_received":4200}`
+	gone := `{"id":"pi_1","status":"canceled","currency":"gbp","amount":5000}`
+	for _, c := range []struct {
+		kind, name string
+		answer     oneAnswer
+		ref        string
+		outcome    string
+	}{
+		{"capture", "taken", oneAnswer{200, captured}, "pi_1", "approved"},
+		{"capture", "another amount taken", oneAnswer{200, strings.Replace(captured, "4200", "5000", 1)}, "pi_1", "pending"},
+		{"capture", "the hold stands", oneAnswer{200, heldMeta}, "pi_1", "declined"},
+		{"capture", "the hold is gone", oneAnswer{200, gone}, "pi_1", "pending"},
+		{"capture", "no answer", oneAnswer{-1, ""}, "pi_1", "pending"},
+		{"capture", "no reference", oneAnswer{200, captured}, "", "pending"},
+		{"capture", "bad reference", oneAnswer{200, captured}, "pi_1/../x", "pending"},
+		{"release", "freed", oneAnswer{200, gone}, "pi_1", "approved"},
+		{"release", "the hold stands", oneAnswer{200, heldMeta}, "pi_1", "declined"},
+		{"release", "captured instead", oneAnswer{200, captured}, "pi_1", "pending"},
+		{"something", "unknown kind", oneAnswer{200, captured}, "pi_1", "pending"},
+	} {
+		kv := memKV{}
+		api := &oneStripe{answers: map[string]oneAnswer{getPI: c.answer, searchPI: {200, `{"data":[]}`}}}
+		got := askStatus(t, api, kv, eventPayload{Kind: c.kind, AuthorizeRequestID: c.kind + ":h1:1", TransactionRef: c.ref, Amount: 4200, Currency: "GBP"})
+		if got["outcome"] != c.outcome || c.outcome == "approved" && got["amount"] != 4200.0 {
+			t.Errorf("%s, %s: %v", c.kind, c.name, got)
+		}
+	}
+}
+
+// slowCapture: the capture that lost its answer arrives between two looks.
+type slowCapture struct{ reads int }
+
+func (s *slowCapture) call(_, _, _, _ string) ([]byte, int, bool) {
+	if s.reads++; s.reads == 1 {
+		return []byte(heldMeta), 200, true
+	}
+	return []byte(`{"id":"pi_1","status":"succeeded","currency":"gbp","amount":5000,"amount_received":4200}`), 200, true
+}
+
+func TestStatusLooksTwiceBeforeItSaysTheHoldStands(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	p := eventPayload{Kind: "capture", AuthorizeRequestID: "capture:h1:1", TransactionRef: "pi_1", Amount: 4200, Currency: "GBP"}
+	if got := answerMap(t, statusAnswer(&slowCapture{}, memKV{}, clk, p, "", true)); got["outcome"] != "approved" {
+		t.Errorf("%v", got)
+	}
+	if waited := clk.t.Unix() - 1_700_000_000; waited < 2 || waited > 5 {
+		t.Errorf("waited %d s of the till's 10", waited)
+	}
+}
+
+func TestAHoldIsMarkedAtStripe(t *testing.T) {
+	for _, hold := range []bool{false, true} {
+		clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+		rec := &formStripe{}
+		c := terminalCharger{api: rec, clk: clk, kv: memKV{}, sk: "sk_live_x", currency: "gbp", readerID: "tmr_1", requestID: "att-1", amount: 1250, start: clk.t, hold: hold}
+		c.run()
+		if strings.Contains(rec.form, "metadata[ut_hold]=1") != hold {
+			t.Errorf("hold %v: %s", hold, rec.form)
+		}
+	}
+}
+
+type formStripe struct{ form string }
+
+func (f *formStripe) call(_, path, form, _ string) ([]byte, int, bool) {
+	if path == "/v1/payment_intents" {
+		f.form = form
+	}
+	return nil, 0, false
+}
+
+func TestTheBuiltPluginAnswersStatusAndChargesNothing(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the module")
+	}
+	h := newWasmHost(t)
+	base := map[string]any{"op": "status", "method": "stripe", "kind": "authorize", "authorize_request_id": "att-1", "amount": 1250, "currency": "GBP", "reader_id": "tmr_1"}
+	ask := func(key string, more map[string]any, pi oneAnswer) (string, string, []string) {
+		h.settings["stripe_secret_key"] = key
+		clear(h.kv)
+		openAttempt(memKV(h.kv), "att-1")
+		api := &oneStripe{answers: map[string]oneAnswer{getPI: pi, "POST": {200, `{"id":"pi_9"}`}}}
+		h.charges = api
+		p := maps.Clone(base)
+		maps.Copy(p, more)
+		if exit, _ := h.send("ask-1", "payment.stripe.status", p); exit != 0 {
+			t.Errorf("exit %d", exit)
+		}
+		var ans struct{ Outcome, Error string }
+		_ = json.Unmarshal([]byte(h.answer), &ans)
+		return ans.Outcome, ans.Error, api.calls
+	}
+	paid := oneAnswer{200, paidBodyFull}
+	for _, c := range []struct {
+		name, key   string
+		more        map[string]any
+		pi          oneAnswer
+		outcome, er string
+	}{
+		{"paid", "sk_live_x", nil, paid, "approved", ""},
+		{"key refused", "sk_live_x", nil, oneAnswer{401, "{}"}, "pending", "invalid_secret_key"},
+		{"no key", "", nil, paid, "pending", "no_secret_key"},
+		{"app, no token", "sk_live_x", map[string]any{"host_credential_required": true}, paid, "pending", "invalid_host_credential"},
+		{"app token refused", "", map[string]any{"host_credential": "rk_live_x1234567890", "host_mode": "live"}, oneAnswer{401, "{}"}, "pending", "invalid_host_credential"},
+	} {
+		outcome, er, calls := ask(c.key, c.more, c.pi)
+		if outcome != c.outcome || er != c.er {
+			t.Errorf("%s: %q %q", c.name, outcome, er)
+		}
+		if strings.Contains(strings.Join(calls, " "), "POST") {
+			t.Errorf("%s: calls %v", c.name, calls)
+		}
+		if _, wrote := h.kv["last_txn"]; wrote {
+			t.Errorf("%s: recorded as a payment", c.name)
+		}
+	}
+}
+
+const paidBodyFull = `{"id":"pi_1","status":"succeeded","currency":"gbp","amount":1250,"amount_received":1250,"metadata":{"ut_request_id":"att-1"}}`

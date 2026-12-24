@@ -40,6 +40,8 @@ type wasmHost struct {
 	tap      func() string // the card sheet's answer; nil: not permitted
 	brokered int
 
+	answer string // what the last call printed
+
 	puts  map[int32]*bytes.Buffer
 	names map[int32]string
 	reads map[int32]*bytes.Reader
@@ -232,6 +234,7 @@ func (h *wasmHost) send(id, typ string, payload map[string]any) (exit uint32, de
 	var ans struct {
 		Code string `json:"decline_code"`
 	}
+	h.answer = out.String()
 	if json.Unmarshal(out.Bytes(), &ans) != nil {
 		h.t.Fatalf("answer %q", out.String())
 	}

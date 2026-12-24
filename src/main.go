@@ -389,6 +389,12 @@ func main() {
 		readersHook(ev.Payload)
 	}
 
+	// What happened to a payment (status.go): read only, always exit 0.
+	if strings.HasSuffix(ev.Type, ".status") {
+		persistResult = false
+		statusMain(ev.Payload)
+	}
+
 	// Capability hooks (receipt, display, disputes, tipping, capture, release):
 	// read/act answers, never an authorize result (caps_hooks.go).
 	if kind := capHookKind(ev.Type); kind != "" {
@@ -467,6 +473,23 @@ func main() {
 // every reader is "unknown" (invalid_secret_key reason).
 func readersHook(p eventPayload) {
 	out := readersAnswerFor(p, setting("stripe_secret_key"), func(sk string) stripeAPI { return hostStripe{sk: sk} })
+	_, _ = os.Stdout.Write(append(out, '\n'))
+	os.Exit(approved)
+}
+
+// statusMain answers payment.stripe.status and exits 0. It works with the
+// preview off too: it is about every payment.
+func statusMain(p eventPayload) {
+	sk, mode, reason := resolveKey(p, setting("stripe_secret_key"))
+	if reason == "" && sk == "" {
+		reason = "no_secret_key"
+	}
+	var out []byte
+	if reason != "" {
+		out, _ = json.Marshal(verdict(verdictPending, reason))
+	} else {
+		out = statusAnswer(hostStripe{sk: sk}, pluginKV, realClock{}, p, mode, capsHooksEnabled(setting))
+	}
 	_, _ = os.Stdout.Write(append(out, '\n'))
 	os.Exit(approved)
 }
