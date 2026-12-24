@@ -642,15 +642,13 @@ func TestEachPartOfAnOpenRefundIsUsedOnce(t *testing.T) {
 func TestANewBrokerRefundFirstSettlesTheOpenOne(t *testing.T) {
 	for name, c := range map[string]struct {
 		script   string
-		noStatus bool
 		wantPaid int64
 	}{
-		"it was made":                {"offline, done", false, 500},
-		"it was not made":            {"offline", false, 500},
-		"the total was not readable": {"offline", true, 500},
+		"it was made":     {"offline, done", 500},
+		"it was not made": {"offline", 500},
 	} {
 		id := "evt-1"
-		b := &cloudBroker{made: map[string]bool{}, script: []string{c.script}, noStatus: c.noStatus, key: func() string { return id }}
+		b := &cloudBroker{made: map[string]bool{}, script: []string{c.script}, key: func() string { return id }}
 		book := newBook()
 		tapRefund(b, book, partialRefund(id))
 		for _, id = range []string{"evt-2", "evt-2"} {
@@ -943,6 +941,27 @@ func TestABrokerRefundWaitsWhileTheOpenOneCannotBeSettled(t *testing.T) {
 	book.begin(openRefund{ID: id, Broker: true, PIs: []string{"pi_A"}})
 	if _, reason := tapRefund(b, book, partialRefund(id)); reason != "" || b.paid != 500 {
 		t.Errorf("total readable again: %q, paid %d", reason, b.paid)
+	}
+}
+
+// The total cannot be read at the first refund. Sent anyway and without an
+// answer, nothing could tell later whether it was made, and a new id would pay
+// it again (1000 for 500).
+func TestABrokerRefundIsNotSentWithoutTheTotal(t *testing.T) {
+	id := "evt-1"
+	b := &cloudBroker{made: map[string]bool{}, script: []string{"offline, done"}, noStatus: true, key: func() string { return id }}
+	book := newBook()
+	if _, reason := tapRefund(b, book, partialRefund(id)); reason != "refund_not_sent" || b.paid != 0 {
+		t.Errorf("total not readable: %q, paid %d", reason, b.paid)
+	}
+	b.noStatus = false
+	id = "evt-2"
+	if _, reason := tapRefund(b, book, partialRefund(id)); reason != "outcome_unknown" || b.paid != 500 {
+		t.Errorf("readable, answer lost: %q, paid %d", reason, b.paid)
+	}
+	id = "evt-3"
+	if _, reason := tapRefund(b, book, partialRefund(id)); reason != "" || b.paid != 500 {
+		t.Errorf("new id: %q, paid %d", reason, b.paid)
 	}
 }
 

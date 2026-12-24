@@ -41,7 +41,7 @@ func (b *fakeBroker) providerCall(provider, op string, body []byte) ([]byte, int
 	switch op {
 	case "session_status":
 		if len(b.statusAns) == 0 && b.statusRC == 0 {
-			return nil, -3 // not scripted
+			return []byte(`{"refunded_minor":0}`), 1 // not scripted: nothing refunded yet
 		}
 		b.calls = append(b.calls, "status")
 		if b.statusRC < 0 {
