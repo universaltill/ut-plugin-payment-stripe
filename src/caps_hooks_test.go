@@ -42,7 +42,7 @@ func TestReceiptReadBackWhitelist(t *testing.T) {
 		card["account_type"] != "credit" || card["last4"] != "4242" || card["brand"] != "visa" {
 		t.Fatalf("answer %v", m)
 	}
-	if card["cvm"] != "none" || card["authorization_code"] != "A1B2C3" {
+	if card["verification"] != "none" || card["auth_code"] != "A1B2C3" {
 		t.Fatalf("verification method and authorisation code: %v", card)
 	}
 	if m["receipt_text"] != "VISA **** 4242\nStripe Credit\nAID: A0000000031010\nCREDIT\nAUTH: A1B2C3" {

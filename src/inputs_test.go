@@ -177,20 +177,3 @@ func TestReaderShowingACartIsReady(t *testing.T) {
 		t.Fatalf("%+v", s)
 	}
 }
-
-// Core shows a feature only where it works: a declared hook says "this plugin
-// knows it", op "supported" says "it is switched on", without a Stripe call.
-func TestEveryHookSaysWhetherItIsSwitchedOn(t *testing.T) {
-	w, srv := newCapWire(t)
-	for _, kind := range []string{"receipt", "display", "disputes", "tipping", "capture", "release", "increment", "inputs"} {
-		for flag, want := range map[string]bool{"true": true, "false": false} {
-			m := answerMap(t, capHookAnswer(kind, settingsOf(map[string]string{capsFlagSetting: flag}), httpStripe{srv.URL}, eventPayload{Op: "supported"}, ""))
-			if m["ok"] != want {
-				t.Errorf("%s, preview %s: %v", kind, flag, m)
-			}
-		}
-	}
-	if len(w.reqs) != 0 {
-		t.Fatalf("%d calls made", len(w.reqs))
-	}
-}

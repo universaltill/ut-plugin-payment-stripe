@@ -165,8 +165,8 @@ func receiptAnswer(api stripeAPI, p eventPayload) []byte {
 		max      int
 	}{
 		{"brand", i.Card.Brand, 24}, {"read_method", i.Card.ReadMethod, 32}, {"account_type", r.AccountType, 24},
-		{"application_name", r.AppName, 32}, {"aid", r.AID, 32}, {"authorization_code", r.AuthCode, 16}, {"arc", r.ARC, 8},
-		{"cryptogram", r.Cryptogram, 32}, {"cvm", r.CVM, 32}, {"tvr", r.TVR, 16}, {"tsi", r.TSI, 8},
+		{"application_name", r.AppName, 32}, {"aid", r.AID, 32}, {"auth_code", r.AuthCode, 16}, {"arc", r.ARC, 8},
+		{"cryptogram", r.Cryptogram, 32}, {"verification", r.CVM, 32}, {"tvr", r.TVR, 16}, {"tsi", r.TSI, 8},
 	} {
 		if v := slipValue(f.val, f.max); v != "" {
 			card[f.key] = v

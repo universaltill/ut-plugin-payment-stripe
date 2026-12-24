@@ -58,6 +58,7 @@ type capWire struct {
 	failCancel    bool  // PaymentIntent cancel answers an api_error
 	keepOldTips   bool
 	noReceipt     bool // the charge carries no EMV receipt block
+	refuseRel     bool // cancel answers a definite 4xx and changes nothing
 	refuseCap     bool // capture answers a definite 4xx and changes nothing
 	captureAnyway bool // single-message card: captured at once in spite of capture_method=manual
 	declineIncr   bool // increment_authorization answers card_declined
@@ -224,6 +225,10 @@ func (w *capWire) handler(rw http.ResponseWriter, r *http.Request) {
 			send(200, w.piJSON(pi, false))
 		}
 	case len(parts) == 4 && parts[1] == "payment_intents" && parts[3] == "cancel":
+		if w.refuseRel {
+			apiErr(400, "payment_intent_unexpected_state")
+			return
+		}
 		pi := w.pis[parts[2]]
 		if pi == nil || w.failCancel {
 			send(500, map[string]any{"error": map[string]any{"type": "api_error"}})

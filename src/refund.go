@@ -74,9 +74,13 @@ func refundSale(api stripeAPI, kv kvStore, links linkStore, p eventPayload) (ref
 			logf("stripe: REFUNDED %d on %s (%s)", p.Amount, maskRef(pi), maskRef(id))
 			return id, ""
 		}
-		if p.Reversal && reason != "network_error" && releaseHeldReversal(api, pi, p.EventID) {
-			logf("stripe: RELEASED the hold on %s", maskRef(pi))
-			return pi, ""
+		if p.Reversal && reason != "network_error" {
+			if wasHeld, released := releaseHeldReversal(api, pi, p.EventID); released {
+				logf("stripe: RELEASED the hold on %s", maskRef(pi))
+				return pi, ""
+			} else if wasHeld {
+				return "", errOutcomeUnknown
+			}
 		}
 		last = reason
 		if !tooLarge {

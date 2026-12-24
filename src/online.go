@@ -8,8 +8,8 @@ import "encoding/json"
 // Stripe's error message is never read: it echoes a masked key.
 func onlineDecision(status int, ok bool, body []byte) (id, reason string) {
 	// The charge is confirmed by the same request, so a lost answer or a
-	// Stripe 5xx may have gone through: unknown, never a decline.
-	if !ok || status >= 500 {
+	// Stripe 5xx (or a 409, the same key still running) may have gone through: unknown, never a decline.
+	if indeterminate(status, ok) {
 		return "", "outcome_unknown"
 	}
 	if status == 401 {

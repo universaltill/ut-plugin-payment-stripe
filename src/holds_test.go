@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -100,11 +101,11 @@ func TestHoldIsRefusedWhereItCannotBeKept(t *testing.T) {
 
 func TestApprovedAnswerSaysHeldNotPaid(t *testing.T) {
 	m := approvedFields(1250, "gbp", outcome{approved: true, authCode: "pi_1", held: true, captureBefore: 1_700_172_800, captureBeforeEstimated: true})
-	if m["outcome"] != "approved" || m["held"] != true || m["capture_before"] != int64(1_700_172_800) || m["capture_before_estimated"] != true {
+	if m["outcome"] != "approved" || m["held"] != true || m["expires_at"] != "2023-11-16T22:13:20Z" || m["expires_at_estimated"] != true {
 		t.Fatalf("%v", m)
 	}
 	m = approvedFields(1250, "gbp", outcome{approved: true, authCode: "pi_1"})
-	for _, k := range []string{"held", "capture_before", "capture_before_estimated", "tip_amount", "receipt_text"} {
+	for _, k := range []string{"held", "expires_at", "expires_at_estimated", "tip_amount", "receipt_text"} {
 		if _, ok := m[k]; ok {
 			t.Errorf("an ordinary approval must not carry %s", k)
 		}
@@ -145,8 +146,8 @@ func TestCaptureRefusesBeforeAnyMoneyCall(t *testing.T) {
 	}{
 		"no amount": {eventPayload{TransactionRef: "pi_9"}, "invalid_amount"}, // never "take everything" by omission
 		"negative":  {eventPayload{TransactionRef: "pi_9", Amount: -1}, "invalid_amount"},
-		"more than held (Stripe would try to charge more)": {eventPayload{TransactionRef: "pi_9", Amount: 1251}, "amount_exceeds_hold"},
-		"other currency": {eventPayload{TransactionRef: "pi_9", Amount: 1000, Currency: "eur"}, "currency_mismatch"},
+		"more than held (Stripe would try to charge more)": {eventPayload{TransactionRef: "pi_9", Amount: 1251}, "still_held"},
+		"other currency": {eventPayload{TransactionRef: "pi_9", Amount: 1000, Currency: "eur"}, "still_held"},
 		"bad ref":        {eventPayload{TransactionRef: "x", Amount: 1000}, "invalid_transaction_ref"},
 		"unknown ref":    {eventPayload{TransactionRef: "pi_404", Amount: 1000}, "not_found"},
 	} {
@@ -178,7 +179,7 @@ func TestCaptureRefusedByStripeKeepsTheHold(t *testing.T) {
 	paidPI(t, w, "manual")
 	w.refuseCap = true
 	m := answerMap(t, captureAnswer(api, eventPayload{TransactionRef: "pi_9", Amount: 1250}))
-	if m["ok"] != false || m["error"] != "capture_failed" || m["status"] != "requires_capture" {
+	if m["ok"] != false || m["error"] != "still_held" || m["status"] != "requires_capture" {
 		t.Fatalf("%v", m)
 	}
 	if w.count("POST", "/cancel") != 0 {
@@ -283,8 +284,8 @@ func TestHoldStatusWarnsBeforeItEnds(t *testing.T) {
 	w.pis["pi_9"].CaptureBefore = 1_700_100_000
 	at(t, 1_700_000_000)
 	m := answerMap(t, holdStatusAnswer(api, eventPayload{TransactionRef: "pi_9"}))
-	if m["ok"] != true || m["held"] != true || m["held_amount"] != float64(1250) || m["capture_before"] != float64(1_700_100_000) ||
-		m["capture_before_estimated"] != false || m["seconds_left"] != float64(100_000) || m["expires_soon"] != false || m["currency"] != "gbp" {
+	if m["ok"] != true || m["held"] != true || m["held_amount"] != float64(1250) || m["expires_at"] != "2023-11-16T02:00:00Z" ||
+		m["expires_at_estimated"] != false || m["seconds_left"] != float64(100_000) || m["expires_soon"] != false || m["currency"] != "gbp" {
 		t.Fatalf("%v", m)
 	}
 	at(t, 1_700_100_000-3600)
@@ -293,7 +294,7 @@ func TestHoldStatusWarnsBeforeItEnds(t *testing.T) {
 	}
 	// Without Stripe's time: two days from the charge, marked as an estimate.
 	w.pis["pi_9"].CaptureBefore = 0
-	if m := answerMap(t, holdStatusAnswer(api, eventPayload{TransactionRef: "pi_9"})); m["capture_before"] != float64(1_700_172_800) || m["capture_before_estimated"] != true {
+	if m := answerMap(t, holdStatusAnswer(api, eventPayload{TransactionRef: "pi_9"})); m["expires_at"] != "2023-11-16T22:13:20Z" || m["expires_at_estimated"] != true {
 		t.Fatalf("%v", m)
 	}
 	// Stripe ended it: not held, no warning.
@@ -366,5 +367,74 @@ func TestReversalOfAHoldReleasesIt(t *testing.T) {
 	p.Reversal = false
 	if _, reason := refundSale(api, memKV{}, linkStore{}, p); reason == "" || w.pis["pi_9"].Status != "requires_capture" {
 		t.Fatalf("reason %q PaymentIntent %s", reason, w.pis["pi_9"].Status)
+	}
+}
+
+// The contract's definitive codes (payment-provider-contract, section C): core
+// closes a hold on hold_gone and may try again on still_held. Each is said only
+// when Stripe's own state shows it.
+func TestCaptureAndReleaseUseTheContractsDefinitiveCodes(t *testing.T) {
+	w, api := hookWorld(t)
+	paidPI(t, w, "manual")
+	w.pis["pi_9"].Status = "canceled" // expired: Stripe cancels the PaymentIntent
+	if m := answerMap(t, captureAnswer(api, eventPayload{TransactionRef: "pi_9", Amount: 1250})); m["ok"] != false || m["error"] != "hold_gone" {
+		t.Errorf("capture of an expired hold: %v", m)
+	}
+	paidPI(t, w, "manual")
+	w.refuseRel = true
+	if m := answerMap(t, releaseAnswer(api, eventPayload{TransactionRef: "pi_9"})); m["ok"] != false || m["error"] != "still_held" {
+		t.Errorf("release refused by Stripe, hold still there: %v", m)
+	}
+}
+
+// The event id makes the request unique; Stripe takes at most 255 characters.
+func TestLongEventIDsAreHashedIntoTheKey(t *testing.T) {
+	a, b := idemKey("ut-cap", "pi_9", strings.Repeat("a", 300)+"1"), idemKey("ut-cap", "pi_9", strings.Repeat("a", 300)+"2")
+	if len(a) > 255 || a == b || !strings.HasPrefix(a, "ut-cap-pi_9-") {
+		t.Fatalf("%q %q", a, b)
+	}
+}
+
+// refusingAPI answers a POST with a fixed HTTP status and does nothing.
+type refusingAPI struct {
+	inner  stripeAPI
+	status int
+}
+
+func (a refusingAPI) call(method, path, form, idem string) ([]byte, int, bool) {
+	if method == "POST" {
+		return []byte(`{"error":{"code":"idempotency_key_in_use"}}`), a.status, true
+	}
+	return a.inner.call(method, path, form, idem)
+}
+
+// 409: the same request is still running elsewhere; 429: Stripe's lock or rate
+// limit; the lock may be another capture of the same payment. Neither says the hold will still be there in a moment.
+func TestAConflictIsNotADefinitiveRefusal(t *testing.T) {
+	for _, status := range []int{409, 429} {
+		w, api := hookWorld(t)
+		paidPI(t, w, "manual")
+		w.pis["pi_9"].Incremental = true
+		a := refusingAPI{api, status}
+		for name, b := range map[string][]byte{
+			"capture":   captureAnswer(a, eventPayload{TransactionRef: "pi_9", Amount: 1250}),
+			"release":   releaseAnswer(a, eventPayload{TransactionRef: "pi_9"}),
+			"increment": incrementAnswer(a, eventPayload{TransactionRef: "pi_9", Amount: 1500}),
+		} {
+			if m := answerMap(t, b); m["error"] != "outcome_unknown" {
+				t.Errorf("%s %d: %v", name, status, m)
+			}
+		}
+	}
+}
+
+// The release was sent and its result cannot be read: the reversal is unknown,
+// not failed.
+func TestReversalOfAHoldWithoutAnAnswerIsUnknown(t *testing.T) {
+	w, api := hookWorld(t)
+	paidPI(t, w, "manual")
+	p := eventPayload{Reversal: true, Amount: 1250, EventID: "reversal:evt", OriginalPayments: []origPayment{{TransactionRef: "pi_9", Amount: 1250}}}
+	if _, reason := refundSale(lossyAPI{inner: api, suffix: "/cancel", drop: true}, memKV{}, linkStore{}, p); reason != "outcome_unknown" {
+		t.Fatalf("reason %q", reason)
 	}
 }
