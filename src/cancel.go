@@ -14,11 +14,20 @@ package main
 //     and its attempt counter Seq, which is also in the Idempotency-Key. That try
 //     never puts its payment on the reader, and stops it if it is there. A try that
 //     ended for certain moves Seq on, so the next Pay is not touched.
+//   - It carries the time it came (At). Pay again first settles the payment the
+//     earlier try left open, which moves Seq on; a cancel pressed then is written
+//     for the old try. The new try also obeys a mark of the try before it that
+//     came after this authorize started: only the running authorize can be
+//     cancelled then. A cancel core sends before Pay again (contract section A,
+//     case 3) is older than the authorize, so it never stops the new try.
 //   - It cancels the PaymentIntent only while it still waits for a card
 //     (requires_payment_method, requires_confirmation, requires_action): a cancel
 //     on requires_capture would release an approved hold.
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
 
 const (
 	cancelsKey = "cancels"
@@ -27,7 +36,8 @@ const (
 
 type cancelEntry struct {
 	ID  string `json:"id"`
-	Seq int    `json:"seq"` // the try (attemptEntry.Seq)
+	Seq int    `json:"seq"`          // the try (attemptEntry.Seq)
+	At  int64  `json:"at,omitempty"` // when it came, Unix nanoseconds
 }
 
 func loadCancels(kv kvStore) []cancelEntry {
@@ -36,15 +46,15 @@ func loadCancels(kv kvStore) []cancelEntry {
 	return list
 }
 
-// noteCancel writes down that try seq of request id was asked to stop.
-func noteCancel(kv kvStore, id string, seq int) error {
+// noteCancel writes down that try seq of request id was asked to stop at time at.
+func noteCancel(kv kvStore, id string, seq int, at time.Time) error {
 	list := make([]cancelEntry, 0, maxCancels)
 	for _, e := range loadCancels(kv) {
 		if e.ID != id {
 			list = append(list, e)
 		}
 	}
-	list = append(list, cancelEntry{ID: id, Seq: seq})
+	list = append(list, cancelEntry{ID: id, Seq: seq, At: at.UnixNano()})
 	if len(list) > maxCancels {
 		list = list[len(list)-maxCancels:]
 	}
@@ -65,9 +75,26 @@ func cancelAsked(kv kvStore, id string, seq int) bool {
 	return false
 }
 
+// cancelForRun: the authorize that started at start runs try seq of request id
+// and was asked to stop, also while it was still settling the try before.
+func cancelForRun(kv kvStore, id string, seq int, start time.Time) bool {
+	if cancelAsked(kv, id, seq) {
+		return true
+	}
+	if id == "" || seq < 1 {
+		return false
+	}
+	for _, e := range loadCancels(kv) {
+		if e.ID == id && e.Seq == seq-1 && e.At > start.UnixNano() {
+			return true
+		}
+	}
+	return false
+}
+
 // cancelAnswer handles one cancel. api is nil when there is no usable
-// credential: then it is only written down.
-func cancelAnswer(api stripeAPI, kv kvStore, p eventPayload) []byte {
+// credential: then it is only written down. now is when it came.
+func cancelAnswer(api stripeAPI, kv kvStore, p eventPayload, now time.Time) []byte {
 	id := p.AuthorizeRequestID
 	if !searchableID.MatchString(id) {
 		return hookFail("invalid_request_id", nil)
@@ -83,7 +110,7 @@ func cancelAnswer(api stripeAPI, kv kvStore, p eventPayload) []byte {
 			rec = e
 		}
 	}
-	werr := noteCancel(kv, id, rec.Seq)
+	werr := noteCancel(kv, id, rec.Seq, now)
 	if werr != nil {
 		logf("stripe: cancel: could not write it down (%v)", werr)
 	}

@@ -70,13 +70,13 @@ func TestACancelNeverHidesAPaymentOrAnUnknown(t *testing.T) {
 			"POST /v1/payment_intents": {{200, `{"id":"pi_1"}`}}, "POST /v1/payment_intents/pi_1/cancel": {c.cancel},
 			getPI: c.reads, "POST /v1/terminal": {{200, "{}"}}, "GET /v1/terminal": {{200, `{"action":{"status":"in_progress"}}`}}}}
 		if c.early {
-			answerMap(t, cancelAnswer(nil, kv, eventPayload{AuthorizeRequestID: "att-1"}))
+			answerMap(t, cancelAnswer(nil, kv, eventPayload{AuthorizeRequestID: "att-1"}, clk.t))
 		} else {
 			reads := 0
 			api.before = func(m, p string) {
 				if m == "GET" && strings.HasPrefix(p, "/v1/payment_intents/") {
 					if reads++; reads == 2 {
-						answerMap(t, cancelAnswer(nil, kv, eventPayload{AuthorizeRequestID: "att-1"}))
+						answerMap(t, cancelAnswer(nil, kv, eventPayload{AuthorizeRequestID: "att-1"}, clk.t))
 					}
 				}
 			}
@@ -92,7 +92,7 @@ func TestACancelNeverHidesAPaymentOrAnUnknown(t *testing.T) {
 func TestACancelForAnotherRequestStopsNothing(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
 	kv := memKV{}
-	answerMap(t, cancelAnswer(nil, kv, eventPayload{AuthorizeRequestID: "att-2"}))
+	answerMap(t, cancelAnswer(nil, kv, eventPayload{AuthorizeRequestID: "att-2"}, clk.t))
 	f := newFakeStripe(clk)
 	f.tapAt = 2 * time.Second
 	c := newCharger(f, kv, "att-1")
@@ -106,7 +106,7 @@ func TestACancelForAnotherRequestStopsNothing(t *testing.T) {
 func TestACancelBelongsToOneTry(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
 	kv := memKV{}
-	answerMap(t, cancelAnswer(nil, kv, eventPayload{AuthorizeRequestID: "att-1"}))
+	answerMap(t, cancelAnswer(nil, kv, eventPayload{AuthorizeRequestID: "att-1"}, clk.t))
 	api := &oneStripe{answers: map[string]oneAnswer{
 		"POST /v1/payment_intents": {200, `{"id":"pi_1"}`}, "POST /v1/payment_intents/pi_1/cancel": {200, `{"status":"canceled"}`}, getPI: {200, `{"id":"pi_1","status":"canceled"}`}}}
 	first := terminalCharger{api: api, clk: clk, kv: kv, sk: "sk_live_x", currency: "gbp", readerID: "tmr_1", requestID: "att-1", amount: 1250, start: clk.t}
@@ -137,7 +137,7 @@ func TestALateCancelLeavesAnApprovedHoldAlone(t *testing.T) {
 		kv := memKV{}
 		_ = putAttempt(kv, attemptEntry{ID: "att-1", Ref: "pi_1", Reader: "tmr_1"})
 		api := &oneStripe{answers: map[string]oneAnswer{getPI: c.pi, getReader: {200, `{"action":null}`}, "POST": {200, `{"status":"canceled"}`}}}
-		answerMap(t, cancelAnswer(api, kv, eventPayload{AuthorizeRequestID: "att-1"}))
+		answerMap(t, cancelAnswer(api, kv, eventPayload{AuthorizeRequestID: "att-1"}, time.Now()))
 		if got := strings.Contains(strings.Join(api.calls, " "), "POST /v1/payment_intents/pi_1/cancel"); got != c.cancel {
 			t.Errorf("%s: calls %v", name, api.calls)
 		}
@@ -152,5 +152,79 @@ func TestNotChargedNeedsARequestID(t *testing.T) {
 	}
 	if m := answerMap(t, declineAnswer(1250, "gbp", errOutcomeUnknown, true)); m["not_charged"] != nil {
 		t.Errorf("beside outcome_unknown: %v", m)
+	}
+}
+
+// The till keeps the request id for the same basket after `cancelled` (universal-
+// till internal/pos/service.go TenderAttemptID). A cancel through the hook during
+// a later try (here the third, Seq 2) stops that try.
+func TestACancelDuringALaterTryStopsIt(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	kv := memKV{}
+	for try := 0; try < 2; try++ {
+		if out := run(t, newCharger(newFakeStripe(clk), kv, "att-1"), clk); out.reason != "reader_timeout" {
+			t.Fatalf("try %d: %+v", try, out)
+		}
+	}
+	if e, _ := findAttempt(kv, "att-1"); e.Seq != 2 {
+		t.Fatalf("record %+v", e)
+	}
+	f := newFakeStripe(clk)
+	c := newCharger(f, kv, "att-1")
+	c.start = clk.t
+	polls := 0
+	c.api = hookStripe{f, func(method, path string) {
+		if method == "GET" && strings.HasPrefix(path, "/v1/payment_intents/") {
+			if polls++; polls == 3 {
+				answerMap(t, cancelAnswer(nil, kv, eventPayload{AuthorizeRequestID: "att-1"}, clk.t))
+			}
+		}
+	}}
+	if out := c.run(); out.reason != declineCancelled {
+		t.Errorf("third try: %+v", out)
+	}
+}
+
+// Cancel pressed while Pay again is still settling the earlier payment: it is
+// meant for the payment about to start too.
+func TestACancelWhileTheEarlierPaymentIsSettledStopsTheNextTry(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	kv := memKV{}
+	_ = putAttempt(kv, attemptEntry{ID: "att-1", Ref: "pi_1", Reader: "tmr_1"})
+	api := &seqStripe{answers: map[string][]oneAnswer{
+		getPI: {{200, `{"id":"pi_1","status":"canceled"}`}}, "POST /v1/payment_intents": {{200, `{"id":"pi_2"}`}},
+		"POST /v1/payment_intents/pi_2/cancel": {{200, `{"status":"canceled"}`}}, "POST /v1/terminal": {{200, "{}"}}}}
+	asked := false
+	api.before = func(m, p string) {
+		if !asked && m == "GET" && p == "/v1/payment_intents/pi_1" {
+			asked = true
+			clk.sleep(time.Millisecond)
+			answerMap(t, cancelAnswer(nil, kv, eventPayload{AuthorizeRequestID: "att-1"}, clk.t))
+		}
+	}
+	c := terminalCharger{api: api, clk: clk, kv: kv, sk: "sk_live_x", currency: "gbp", readerID: "tmr_1", requestID: "att-1", amount: 1250, start: clk.t}
+	if out := c.run(); out.reason != declineCancelled {
+		t.Errorf("%+v (calls %v)", out, api.calls)
+	}
+	if strings.Contains(strings.Join(api.calls, " "), "process_payment_intent") {
+		t.Errorf("sent to the reader: %v", api.calls)
+	}
+}
+
+// Core's own cancel before Pay again (contract section A, case 3) comes before
+// the new authorize starts: it does not stop the new try.
+func TestACancelSentBeforePayAgainLeavesTheNewTryAlone(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	kv := memKV{}
+	_ = putAttempt(kv, attemptEntry{ID: "att-1", Ref: "pi_old", Reader: "tmr_1"})
+	answerMap(t, cancelAnswer(nil, kv, eventPayload{AuthorizeRequestID: "att-1"}, clk.t))
+	clk.sleep(time.Second) // core asks .status once more, then the cashier taps Pay
+	f := newFakeStripe(clk)
+	f.tapAt = time.Second
+	f.pis["pi_old"] = &fakePI{status: "canceled"}
+	c := newCharger(f, kv, "att-1")
+	c.start = clk.t
+	if out := c.run(); !out.approved {
+		t.Errorf("%+v", out)
 	}
 }

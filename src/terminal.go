@@ -270,7 +270,7 @@ func (c *terminalCharger) charge() outcome {
 	}
 
 	// A cancel that came before the payment was stored: it never reaches the reader.
-	if cancelAsked(c.kv, c.requestID, c.seq) {
+	if cancelForRun(c.kv, c.requestID, c.seq, c.start) {
 		return c.stop(pi.ID, false)
 	}
 
@@ -317,7 +317,7 @@ func (c *terminalCharger) charge() outcome {
 		case piCancelled:
 			return ended(declineCancelled)
 		}
-		if cancelAsked(c.kv, c.requestID, c.seq) {
+		if cancelForRun(c.kv, c.requestID, c.seq, c.start) {
 			return c.stop(pi.ID, true)
 		}
 		if declined != "" && st == "requires_payment_method" && c.readerActionFailed() {
