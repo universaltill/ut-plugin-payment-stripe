@@ -29,8 +29,11 @@ type wasmHost struct {
 	mod      wazero.CompiledModule
 	settings map[string]string
 	kv       map[string]string
+	kvFails  bool // storage_set refuses
 	blobs    *fakeBlobs
 	stripe   *ledgerStripe
+	charges  stripeAPI // answers instead of stripe when set
+	clock    int64     // nanoseconds; a sleep only moves it
 	brokerRC int32
 	broker   string // the broker's answer when brokerRC is 0
 	brokered int
@@ -39,6 +42,11 @@ type wasmHost struct {
 	names map[int32]string
 	reads map[int32]*bytes.Reader
 	next  int32
+}
+
+func (h *wasmHost) now() int64 {
+	h.clock += 1000
+	return 1_800_000_000_000_000_000 + h.clock
 }
 
 func newWasmHost(t *testing.T) *wasmHost {
@@ -90,6 +98,9 @@ func (h *wasmHost) hostModule(ctx context.Context) {
 		return -1
 	})
 	f("storage_set", func(_ context.Context, m api.Module, kp, kl, vp, vl uint32) int32 {
+		if h.kvFails {
+			return -3
+		}
 		h.kv[get(m, kp, kl)] = get(m, vp, vl)
 		return 0
 	})
@@ -101,7 +112,11 @@ func (h *wasmHost) hostModule(ctx context.Context) {
 		}
 		_ = json.Unmarshal([]byte(get(m, rp, rl)), &req)
 		form, _ := base64.StdEncoding.DecodeString(req.Body)
-		out, status, ok := h.stripe.call(req.Method, strings.TrimPrefix(req.URL, "https://api.stripe.com"), string(form), req.Headers["Idempotency-Key"])
+		api := stripeAPI(h.stripe)
+		if h.charges != nil {
+			api = h.charges
+		}
+		out, status, ok := api.call(req.Method, strings.TrimPrefix(req.URL, "https://api.stripe.com"), string(form), req.Headers["Idempotency-Key"])
 		if !ok {
 			return -3
 		}
@@ -180,12 +195,21 @@ func (h *wasmHost) hostModule(ctx context.Context) {
 // refund sends one refund event and returns the exit code and decline code.
 func (h *wasmHost) refund(method, id string) (exit uint32, declineCode string) {
 	h.t.Helper()
-	in, _ := json.Marshal(map[string]any{"id": id, "type": "payment." + method + ".refund", "payload": map[string]any{
-		"amount": 500, "original_sale_id": "sale-1", "original_payments": []map[string]any{{"transaction_ref": "pi_A", "amount": 1250}}}})
+	return h.send(id, "payment."+method+".refund", map[string]any{
+		"amount": 500, "original_sale_id": "sale-1", "original_payments": []map[string]any{{"transaction_ref": "pi_A", "amount": 1250}}})
+}
+
+// send runs the module once with one event.
+func (h *wasmHost) send(id, typ string, payload map[string]any) (exit uint32, declineCode string) {
+	h.t.Helper()
+	in, _ := json.Marshal(map[string]any{"id": id, "type": typ, "payload": payload})
 	var out bytes.Buffer
 	ctx := context.Background()
 	mod, err := h.rt.InstantiateModule(ctx, h.mod, wazero.NewModuleConfig().WithName("").WithStdin(bytes.NewReader(in)).
-		WithStdout(&out).WithSysWalltime().WithSysNanotime())
+		WithStdout(&out).
+		WithWalltime(func() (int64, int32) { n := h.now(); return n / 1e9, int32(n % 1e9) }, 1).
+		WithNanotime(func() int64 { return h.now() }, 1).
+		WithNanosleep(func(ns int64) { h.clock += ns }))
 	if mod != nil {
 		_ = mod.Close(ctx)
 	}

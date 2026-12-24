@@ -133,6 +133,15 @@ Rules:
   older refund was sent, step 3 cannot settle it and the new one is sent: check the
   Dashboard first.
 
+### Pay again after an unknown payment (v1.14.2)
+
+When a card payment ended as `outcome_unknown`, tap **Pay** again on the same basket.
+The plugin looks up the first payment before anything else. If it went through, it is
+this sale's payment. If it was cancelled, a new one starts. Until that is known, every
+other problem on the retry (reader, key, connection, currency, a setting) is also
+answered as `outcome_unknown`, so that the till does not free the sale for cash. If it
+stays so, check the payment in the Stripe Dashboard first.
+
 ## Reader per call and reader state (v1.9.0, ut-docs#6566)
 
 A till with a reader registry names the Terminal reader for each card sale

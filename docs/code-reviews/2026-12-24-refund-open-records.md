@@ -15,6 +15,16 @@ cloud's refund code.
 | Low: CI could take the `main.go` test from the cache | `-count=1` |
 | Low: nothing tested that broker and direct records are kept apart | tested |
 
+## Pay again after an unknown payment (found in the till review)
+
+On a retry the plugin checked the reader (app-connected shops), the key, the currency and the reader id before it looked up the earlier
+payment. One Stripe 5xx there was `reader_error`, till v0.45.0 freed the sale, and cash could be taken for a sale the card had paid. Now:
+
+- The earlier payment is looked up first, in `main.go` too. Until it is settled, every refusal is `outcome_unknown`.
+- A payment that ended for certain closes its record, so a later refusal can free the sale.
+- The retry stops the prompt on the reader of the first try, not on a reader chosen since.
+- Tap to Pay already looked up first; now tested, and a hold refusal there is covered too.
+
 ## What changed
 
 | Point | Before (v1.14.1) | Now |
@@ -44,7 +54,11 @@ Till v0.45.0 (`refundDeclineKey`, `refund_page.go`) unlocks on `refund_denied` a
 4. Broker path: each first try asks `session_status` once for the refunded total. An older open one without a
    starting total, or with a damaged record, cannot be settled and the new one is sent: the shop could pay twice, at most up to the payment. A Dashboard refund made in between counts as the open one.
 5. A record whose refund never settles stays (about 200 bytes) and costs one request for each later refund of that payment.
-6. `wazero` is a new dependency for tests only. It is not in the shipped module.
+6. Pay again: with a dead app token the retry says `outcome_unknown`, not `invalid_host_credential`, so till v0.45.0 does not fetch a new
+   token on that answer. The sale stays locked until the token is replaced by another way (expiry) or a manager settles it.
+7. An open payment is remembered among the last 8, and not at all if both storage and its fallback refuse the write. Unchanged.
+8. The test card without a reader is not covered: test mode only, no real money.
+9. `wazero` is a new dependency for tests only. It is not in the shipped module.
 
 ## Tests
 
@@ -53,8 +67,9 @@ Red, before the fix: `quota: "", 1 requests`; `evt-0 is gone`; `partial: "", 1 r
 `storage refuses: <nil>, read "1", want "2"`; `a plan that does not add up: "invalid_refund_amount"`.
 Red, before the review fixes: `paid 500 and 500 of 1000`; `more than 3 days before: "outcome_unknown"`; `first try: "", paid 1000`;
 `another payment: "refund_not_sent", paid 0`; `held up by a Dashboard refund: "outcome_unknown"`.
+Red, pay again (`src/charge_retry_test.go`): `reader 5xx, PaymentIntent succeeded: reason:reader_error`; `first call GET /v1/terminal/readers/tmr_1`.
 
-Mutations: 56, covering the survivors named in the v1.14.1 review and the new rules. Nine survived a first run; each now has a test that fails on it.
+Mutations: 69, covering the survivors named in the v1.14.1 review and the new rules. Ten survived a first run; each now has a test that fails on it.
 
 Not checked: real Stripe, the real broker, the plugin inside a running till, two till processes, tills older than v0.45.0.
 

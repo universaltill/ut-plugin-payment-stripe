@@ -89,6 +89,7 @@ func tapMain(ev event) {
 		approve(amount, "", id)
 	case strings.HasSuffix(ev.Type, ".authorize"):
 		out := tapAuthorize(hostBroker{}, pluginKV, tapRequest{Key: ev.ID, Amount: amount, Currency: currency}, time.Now().Unix())
+		chargeEventID = "" // out has settled the earlier try
 		switch out.kind {
 		case tapApproved:
 			approve(amount, currency, out.ref)

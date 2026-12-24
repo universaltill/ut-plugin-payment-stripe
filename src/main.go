@@ -248,6 +248,7 @@ var (
 var (
 	persistResult = true
 	curEventID    string
+	chargeEventID string // set for an .authorize event until its earlier try is settled (attempts.go chargeDecline)
 	refundEventID string // set for a .refund event (refundopen.go decline)
 )
 
@@ -316,6 +317,9 @@ func approveOutcome(amount int64, currency string, out outcome) {
 }
 
 func decline(amount int64, currency, reason string) {
+	if chargeEventID != "" {
+		reason = chargeDecline(pluginKV, chargeEventID, reason)
+	}
 	if refundEventID != "" {
 		reason = pluginRefunds.decline(refundEventID, reason)
 	}
@@ -349,6 +353,9 @@ func main() {
 	curEventID = ev.ID
 	if strings.HasSuffix(ev.Type, ".refund") {
 		refundEventID = ev.ID
+	}
+	if strings.HasSuffix(ev.Type, ".authorize") {
+		chargeEventID = ev.ID
 	}
 
 	// The Connect Stripe panel (slot payments.providers): view + action asks.
@@ -410,31 +417,39 @@ func main() {
 	savedCurrency := setting("currency")
 	shop := shopContext()
 	currency, currencyDecline := resolveCurrency(savedCurrency, ev.Payload.Currency, shop)
+	// Reader (ut-docs#6566): the till's per-call reader_id wins; a missing one
+	// falls back to the setting. A malformed one declines, no fallback.
+	readerID, readerDecline := chooseReader(ev.Payload.ReaderID, setting("stripe_reader_id"))
+	c := &terminalCharger{
+		api: hostStripe{sk: sk}, clk: realClock{}, kv: pluginKV,
+		sk: sk, currency: currency, readerID: readerID, hostMode: hostMode,
+		requestID: ev.ID, amount: amount, start: start,
+	}
+	// Dark gate (darkgate.go): legacy options while the preview is off.
+	opts := capsOptions(setting, ev.Payload)
+	applyCaps(c, opts)
+	finish := func(out outcome) {
+		if out.approved {
+			out.tip = reportedTip(out, opts)
+			approveOutcome(amount, firstNonEmpty(currency, declinedCurrency(savedCurrency, ev.Payload.Currency, shop)), out)
+		}
+		decline(amount, currency, out.reason)
+	}
+	// Pay again: the earlier payment comes before every refusal below.
+	out, done := c.settleEarlier()
+	chargeEventID = "" // settled, or out says that it is not known
+	if done {
+		finish(out)
+	}
 	if currencyDecline != "" {
 		decline(amount, declinedCurrency(savedCurrency, ev.Payload.Currency, shop), currencyDecline)
 	}
 
-	// Reader (ut-docs#6566): the till's per-call reader_id wins; a missing one
-	// falls back to the setting. A malformed one declines, no fallback.
-	readerID, readerDecline := chooseReader(ev.Payload.ReaderID, setting("stripe_reader_id"))
 	if readerDecline != "" {
 		decline(amount, "", readerDecline)
 	}
 	if route(readerID) == routeTerminal {
-		c := &terminalCharger{
-			api: hostStripe{sk: sk}, clk: realClock{}, kv: pluginKV,
-			sk: sk, currency: currency, readerID: readerID, hostMode: hostMode,
-			requestID: ev.ID, amount: amount, start: start,
-		}
-		// Dark gate (darkgate.go): legacy options while the preview is off.
-		opts := capsOptions(setting, ev.Payload)
-		applyCaps(c, opts)
-		if out := c.run(); out.approved {
-			out.tip = reportedTip(out, opts)
-			approveOutcome(amount, currency, out)
-		} else {
-			decline(amount, currency, out.reason)
-		}
+		finish(c.run())
 	}
 	// No reader id: decline no_reader_chosen, unless the explicit test-card
 	// setting is on with a test key (noreader.go).
