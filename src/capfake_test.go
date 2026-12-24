@@ -56,6 +56,7 @@ type capWire struct {
 	cancelOnTap   bool  // the customer presses the reader's cancel button
 	failCapture   bool  // capture answers an api_error
 	failCancel    bool  // PaymentIntent cancel answers an api_error
+	noReceipt     bool  // the charge carries no EMV receipt block
 	refuseCap     bool  // capture answers a definite 4xx and changes nothing
 	captureAnyway bool  // single-message card: captured at once in spite of capture_method=manual
 	declineIncr   bool  // increment_authorization answers card_declined
@@ -112,12 +113,17 @@ func (w *capWire) piJSON(p *capPI, expand bool) map[string]any {
 			if p.CaptureBefore > 0 {
 				before = p.CaptureBefore
 			}
+			if w.noReceipt {
+				m["latest_charge"] = map[string]any{"id": p.Charge, "created": p.Created}
+				return m
+			}
 			m["latest_charge"] = map[string]any{"id": p.Charge, "created": p.Created, "payment_method_details": map[string]any{"card_present": map[string]any{
 				"capture_before": before, "incremental_authorization_supported": p.Incremental,
 				"brand": "visa", "last4": "4242", "read_method": "contactless_emv",
 				"receipt": map[string]any{"account_type": "credit", "application_preferred_name": "Stripe Credit",
 					"dedicated_file_name": "A0000000031010", "authorization_response_code": "00",
-					"application_cryptogram": "AB12CD34", "terminal_verification_results": "0000000000", "transaction_status_information": "0000"}}}}
+					"application_cryptogram": "AB12CD34", "terminal_verification_results": "0000000000", "transaction_status_information": "0000",
+					"cardholder_verification_method": "none", "authorization_code": "A1B2C3"}}}}
 		} else {
 			m["latest_charge"] = p.Charge
 		}

@@ -150,64 +150,40 @@ func receiptAnswer(api stripeAPI, p eventPayload) []byte {
 		if status != 200 {
 			return hookFail(apiReason(status, body), nil)
 		}
+		if i, ok := parsePI(body); ok && i.Livemode != nil && !*i.Livemode {
+			return hookOK(map[string]any{"sent": false, "test_mode": true})
+		}
 		return hookOK(map[string]any{"sent": true})
 	}
-	body, status, ok := api.call("GET", "/v1/payment_intents/"+ref+"?expand[]=latest_charge", "", "")
-	if !ok {
-		return hookFail("network_error", nil)
+	i, reason := readPI(api, ref)
+	if reason != "" {
+		return hookFail(reason, nil)
 	}
-	if status != 200 {
-		return hookFail(apiReason(status, body), nil)
-	}
-	var pi struct {
-		Charge struct {
-			Details struct {
-				Card struct {
-					Brand      string `json:"brand"`
-					Last4      string `json:"last4"`
-					ReadMethod string `json:"read_method"`
-					Receipt    struct {
-						AccountType string `json:"account_type"`
-						AppName     string `json:"application_preferred_name"`
-						AID         string `json:"dedicated_file_name"`
-						ARC         string `json:"authorization_response_code"`
-						Cryptogram  string `json:"application_cryptogram"`
-						TVR         string `json:"terminal_verification_results"`
-						TSI         string `json:"transaction_status_information"`
-					} `json:"receipt"`
-				} `json:"card_present"`
-			} `json:"payment_method_details"`
-		} `json:"latest_charge"`
-	}
-	// latest_charge is an id string when it was not expanded: unmarshal fails
-	// for the struct, which is the "no details" answer.
-	if json.Unmarshal(body, &pi) != nil {
-		return hookFail("no_card_details", nil)
-	}
-	cp := pi.Charge.Details.Card
-	r := cp.Receipt
+	r := i.Card.Receipt
 	card := map[string]any{}
-	put := func(k, v string, max int) {
-		if c := cleanASCII(v, max); c != "" && c == strings.TrimSpace(v) {
-			card[k] = c
+	for _, f := range []struct {
+		key, val string
+		max      int
+	}{
+		{"brand", i.Card.Brand, 24}, {"read_method", i.Card.ReadMethod, 32}, {"account_type", r.AccountType, 24},
+		{"application_name", r.AppName, 32}, {"aid", r.AID, 32}, {"authorization_code", r.AuthCode, 16}, {"arc", r.ARC, 8},
+		{"cryptogram", r.Cryptogram, 32}, {"cvm", r.CVM, 32}, {"tvr", r.TVR, 16}, {"tsi", r.TSI, 8},
+	} {
+		if v := slipValue(f.val, f.max); v != "" {
+			card[f.key] = v
 		}
 	}
-	put("brand", cp.Brand, 24)
-	put("read_method", cp.ReadMethod, 32)
-	put("account_type", r.AccountType, 24)
-	put("application_name", r.AppName, 32)
-	put("aid", r.AID, 32)
-	put("arc", r.ARC, 8)
-	put("cryptogram", r.Cryptogram, 32)
-	put("tvr", r.TVR, 16)
-	put("tsi", r.TSI, 8)
-	if len(cp.Last4) == 4 && strings.Trim(cp.Last4, "0123456789") == "" {
-		card["last4"] = cp.Last4
+	if isLast4(i.Card.Last4) {
+		card["last4"] = i.Card.Last4
 	}
 	if len(card) == 0 {
 		return hookFail("no_card_details", nil)
 	}
-	return hookOK(map[string]any{"card": card})
+	extra := map[string]any{"card": card}
+	if t := cardSlip(i.Card); t != "" {
+		extra["receipt_text"] = t // the same lines as on the approve answer, for a reprint
+	}
+	return hookOK(extra)
 }
 
 // ---- customer display (set_reader_display) -------------------------------------

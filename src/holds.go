@@ -227,18 +227,20 @@ func releaseHeldReversal(api stripeAPI, pi, eventID string) bool {
 
 // heldOutcome is the verdict for a hold once the card was authorised.
 func (c *terminalCharger) heldOutcome(pi string) outcome {
-	out := outcome{approved: true, authCode: pi}
 	if c.lastStatus == statusCaptured {
 		// A single-message card (Interac, eftpos): Stripe captured it at once
 		// (docs.stripe.com/terminal/features/refunds). It is paid, not held.
-		return out
+		return c.approvedOutcome(pi)
 	}
-	out.held = true
+	out := outcome{approved: true, authCode: pi, held: true}
 	info := piInfo{}
 	if c.inDetailBudget() {
 		if i, reason := readPI(c.api, pi); reason == "" {
 			info = i
 		}
+	}
+	if c.slip {
+		out.slip = cardSlip(info.Card)
 	}
 	out.captureBefore, out.captureBeforeEstimated = holdEnds(info)
 	return out

@@ -263,7 +263,7 @@ func approveOutcome(amount int64, currency string, out outcome) {
 		// transaction_ref: core stores it with the sale and hands it back on a
 		// refund (ut-docs#6438); auth_code keeps its meaning.
 		fields["transaction_ref"] = authCode
-		saveAuthorizeResult(pluginKV, fields, &recentEntry{
+		saveAuthorizeResult(pluginKV, storedFields(fields), &recentEntry{
 			ID: curEventID, Ref: authCode, Amount: amount, Tip: out.tip, At: time.Now().Unix(),
 		})
 	}

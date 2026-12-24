@@ -117,7 +117,13 @@ func (c *terminalCharger) captureHeld(pi string) (outcome, bool) {
 func (c *terminalCharger) inBudget() bool { return c.elapsed() < hardDeadline }
 
 func (c *terminalCharger) approvedOutcome(pi string) outcome {
-	return outcome{approved: true, authCode: pi, tip: tipFor(c.lastTotal, c.amount, c.lastTip)}
+	out := outcome{approved: true, authCode: pi, tip: tipFor(c.lastTotal, c.amount, c.lastTip)}
+	if c.slip && c.inDetailBudget() {
+		if i, reason := readPI(c.api, pi); reason == "" {
+			out.slip = cardSlip(i.Card)
+		}
+	}
+	return out
 }
 
 // readerFailureCode returns the reader action's failure_code when the action

@@ -42,6 +42,12 @@ func TestReceiptReadBackWhitelist(t *testing.T) {
 		card["account_type"] != "credit" || card["last4"] != "4242" || card["brand"] != "visa" {
 		t.Fatalf("answer %v", m)
 	}
+	if card["cvm"] != "none" || card["authorization_code"] != "A1B2C3" {
+		t.Fatalf("verification method and authorisation code: %v", card)
+	}
+	if m["receipt_text"] != "VISA **** 4242\nStripe Credit\nAID: A0000000031010\nCREDIT\nAUTH: A1B2C3" {
+		t.Fatalf("slip %q", m["receipt_text"])
+	}
 	req, _ := w.last("GET", "/v1/payment_intents/pi_9")
 	if req.form.Get("expand[]") != "latest_charge" {
 		t.Fatalf("must expand latest_charge: %v", req.form)
@@ -81,6 +87,15 @@ func TestReceiptSendEmail(t *testing.T) {
 	}
 	if strings.Contains(string(receiptAnswer(api, eventPayload{Op: "send", TransactionRef: "pi_9", Email: "buyer@example.com"})), "buyer@") {
 		t.Fatal("the address must not be echoed")
+	}
+	// Test mode: Stripe stores the address but sends nothing (docs:
+	// terminal/features/receipts). Saying "sent" would be a lie.
+	if m["sent"] != false || m["test_mode"] != true {
+		t.Fatalf("test mode: %v", m)
+	}
+	w.pis["pi_9"].Live = true
+	if m := answerMap(t, receiptAnswer(api, eventPayload{Op: "send", TransactionRef: "pi_9", Email: "buyer@example.com"})); m["sent"] != true || m["test_mode"] != nil {
+		t.Fatalf("live: %v", m)
 	}
 	bad := answerMap(t, receiptAnswer(api, eventPayload{Op: "send", TransactionRef: "pi_9", Email: "nope"}))
 	if bad["ok"] != false || bad["error"] != "invalid_email" {

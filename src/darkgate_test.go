@@ -41,7 +41,7 @@ func TestCapsOptionsFollowTheSettingsOnceThePreviewIsOn(t *testing.T) {
 		"stripe_tip_mode":        tipModeOff,
 		"stripe_customer_cancel": "true",
 	}
-	want := capsOpts{manual: true, tipOff: true, customerCancel: true, reportTip: true, receiptEmail: "buyer@example.com"}
+	want := capsOpts{manual: true, tipOff: true, customerCancel: true, reportTip: true, slip: true, receiptEmail: "buyer@example.com"}
 	if got := capsOptions(settingsOf(m), eventPayload{Email: "buyer@example.com"}); got != want {
 		t.Fatalf("options %+v, want %+v", got, want)
 	}
@@ -50,7 +50,7 @@ func TestCapsOptionsFollowTheSettingsOnceThePreviewIsOn(t *testing.T) {
 	}
 	// Defaults with the preview on: still the legacy charge, tip read back only.
 	got := capsOptions(settingsOf(map[string]string{capsFlagSetting: "true", "stripe_capture_method": "automatic", "stripe_tip_mode": "account"}), eventPayload{})
-	if got != (capsOpts{reportTip: true}) {
+	if got != (capsOpts{reportTip: true, slip: true}) {
 		t.Fatalf("defaults with the preview on: %+v", got)
 	}
 }

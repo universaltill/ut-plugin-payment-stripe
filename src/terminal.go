@@ -58,6 +58,7 @@ type outcome struct {
 	authCode string // PaymentIntent id when approved
 	reason   string // decline code otherwise
 	tip      int64  // on-reader tip in minor units, 0 when none (read back from Stripe)
+	slip     string // card lines for the customer receipt (receipt.go), "" when none
 	held     bool   // authorised, NOT captured (holds.go)
 	// Unix time the hold ends; estimated when Stripe did not state it.
 	captureBefore          int64
@@ -81,6 +82,7 @@ type terminalCharger struct {
 	tipOff         bool   // process_config[skip_tipping]=true: never show the reader's tip screen
 	customerCancel bool   // process_config[enable_customer_cancellation]=true
 	receiptEmail   string // PaymentIntent receipt_email (validated; never logged)
+	slip           bool   // read the card lines back for the printed receipt
 	hold           bool   // authorise only: approve on requires_capture and leave it held (holds.go)
 
 	lastStatus         string // status of the latest PaymentIntent read
