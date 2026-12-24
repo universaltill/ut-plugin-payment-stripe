@@ -351,3 +351,48 @@ func TestTheLogNamesAMissingPermission(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// Storage works, blob:own is not granted: the record in storage is used. No
+// fallback blob can exist without that permission.
+func TestStatusUsesStorageWhenBlobsAreNotGranted(t *testing.T) {
+	raw := memKV{}
+	openAttempt(raw, "att-1")
+	blobs := newFakeBlobs()
+	blobs.deny = true
+	api := &oneStripe{answers: map[string]oneAnswer{getPI: {200, paidBodyFull}}}
+	if got := askStatus(t, api, overflowKV{raw: raw, blobs: blobs}, eventPayload{Amount: 1250, Currency: "GBP"}); got["outcome"] != "approved" {
+		t.Errorf("%v", got)
+	}
+}
+
+// Any other error on the fallback blob: it may hold the newer value.
+func TestAnUnreadableFallbackBlobIsAnError(t *testing.T) {
+	raw := memKV{}
+	openAttempt(raw, "att-1")
+	for _, name := range []string{fallbackBlob, oldFallbackBlob} {
+		blobs := newFakeBlobs()
+		kv := overflowKV{raw: raw, blobs: blobs}
+		if name == oldFallbackBlob {
+			kv.raw = memKV{} // the old blob is read only when storage has nothing
+		}
+		blobs.failGet = name + attemptsKey
+		if _, err := kv.lookup(attemptsKey); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
+// storage_get -1 is "no value", not an error.
+func TestTheBuiltPluginTakesNoValueForNoRecord(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the module")
+	}
+	h := newWasmHost(t)
+	h.settings["stripe_secret_key"] = "sk_live_x"
+	clear(h.kv)
+	h.charges = &oneStripe{answers: map[string]oneAnswer{getPI: {200, paidBodyFull}}}
+	h.send("ask-1", "payment.stripe.status", map[string]any{"op": "status", "kind": "authorize", "authorize_request_id": "att-1", "amount": 1250, "currency": "GBP", "transaction_ref": "pi_1"})
+	if !strings.Contains(h.answer, `"outcome":"approved"`) {
+		t.Errorf("%s", h.answer)
+	}
+}

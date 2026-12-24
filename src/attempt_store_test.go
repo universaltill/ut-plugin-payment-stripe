@@ -197,3 +197,22 @@ func TestARetryWithoutStorageNeverFreesThePaymentOfTheFirstTry(t *testing.T) {
 		}
 	}
 }
+
+// ut_store: the shop's id, when the till sends one, so that the card money
+// check can tell shops on one Stripe account apart. Never a name.
+func TestThePaymentCarriesTheShopID(t *testing.T) {
+	for id, want := range map[string]string{
+		"3f2a9c1e-7b4d-4e8a-9f00-123456789abc": "metadata[ut_store]=3f2a9c1e-7b4d-4e8a-9f00-123456789abc",
+		"":                                     "",
+		"A Shop Name":                          "",
+		strings.Repeat("a", 65):                "",
+	} {
+		clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+		rec := &formStripe{}
+		c := terminalCharger{api: rec, clk: clk, kv: memKV{}, sk: "sk_live_x", currency: "gbp", readerID: "tmr_1", requestID: "att-1", amount: 1250, start: clk.t, storeID: id}
+		c.run()
+		if want == "" && strings.Contains(rec.form, "ut_store") || want != "" && !strings.Contains(rec.form, want) {
+			t.Errorf("%q: %s", id, rec.form)
+		}
+	}
+}

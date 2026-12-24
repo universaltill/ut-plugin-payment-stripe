@@ -24,7 +24,7 @@ func TestSaveAuthorizeResultDoesNotAddRecentToTheAnswer(t *testing.T) {
 
 func TestDeclineAnswerCarriesDeclineCode(t *testing.T) {
 	var a map[string]any
-	if err := json.Unmarshal(declineAnswer(1250, "gbp", "outcome_unknown"), &a); err != nil {
+	if err := json.Unmarshal(declineAnswer(1250, "gbp", "outcome_unknown", false), &a); err != nil {
 		t.Fatal(err)
 	}
 	if a["decline_code"] != "outcome_unknown" || a["outcome"] != "declined" {

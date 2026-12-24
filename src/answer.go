@@ -5,16 +5,22 @@ import "encoding/json"
 // declineAnswer is the JSON printed on stdout for a decline (exit 2). Core
 // reads it on a non-zero exit too, so decline_code (e.g. outcome_unknown)
 // reaches the till (ut-docs#6600).
-func declineAnswer(amount int64, currency, reason string) []byte {
-	b, _ := json.Marshal(declineFields(amount, currency, reason))
+func declineAnswer(amount int64, currency, reason string, notCharged bool) []byte {
+	b, _ := json.Marshal(declineFields(amount, currency, reason, notCharged))
 	return b
 }
 
-func declineFields(amount int64, currency, reason string) map[string]any {
-	return map[string]any{
+// notCharged: Stripe confirmed that no try of this request id took money
+// (contract, "not_charged on a declined .authorize"). Only a JSON true counts.
+func declineFields(amount int64, currency, reason string, notCharged bool) map[string]any {
+	f := map[string]any{
 		"provider": "stripe", "amount": amount, "currency": currency,
 		"outcome": "declined", "decline_code": reason,
 	}
+	if notCharged && reason != errOutcomeUnknown {
+		f["not_charged"] = true
+	}
+	return f
 }
 
 // approvedFields is the approve answer. Every optional field is left out when

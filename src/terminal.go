@@ -56,10 +56,13 @@ type clock interface {
 type outcome struct {
 	approved bool
 	authCode string // PaymentIntent id when approved
-	reason   string // decline code otherwise
-	tip      int64  // on-reader tip in minor units, 0 when none (read back from Stripe)
-	slip     string // card lines for the customer receipt (receipt.go), "" when none
-	held     bool   // authorised, NOT captured (holds.go)
+	// notCharged: Stripe confirmed that this try took no money. run() keeps it
+	// only when the earlier tries of the request are settled as well.
+	notCharged bool
+	reason     string // decline code otherwise
+	tip        int64  // on-reader tip in minor units, 0 when none (read back from Stripe)
+	slip       string // card lines for the customer receipt (receipt.go), "" when none
+	held       bool   // authorised, NOT captured (holds.go)
 	// Unix time the hold ends; estimated when Stripe did not state it.
 	captureBefore          int64
 	captureBeforeEstimated bool
@@ -74,6 +77,7 @@ type terminalCharger struct {
 	readerID  string
 	hostMode  string // "test"/"live" when the credential is host-supplied (ADR-0260): the reader must match
 	requestID string // the till's authorize event id; "" on an older till
+	storeID   string // the till's shop id, for metadata ut_store; "" when not sent
 	amount    int64
 	start     time.Time
 
@@ -123,6 +127,10 @@ func (c *terminalCharger) paid(pi string) outcome {
 
 func refused(reason string) outcome { return outcome{reason: reason} }
 
+// ended: Stripe confirmed that this try took no money (cancelled, refused, or
+// never created).
+func ended(reason string) outcome { return outcome{reason: reason, notCharged: true} }
+
 // stripeError is the error object of a Stripe API response; present when
 // any of its fields is set (some errors carry no code).
 type stripeError struct {
@@ -137,9 +145,21 @@ func (e stripeError) present() bool { return e.Code != "" || e.Type != "" || e.M
 // closes the attempt.
 func (c *terminalCharger) run() outcome {
 	if out, done := c.settleEarlier(); done {
-		return out
+		return c.confirmed(out)
 	}
-	return c.closed(c.charge())
+	return c.confirmed(c.closed(c.charge()))
+}
+
+// confirmed keeps notCharged only when it holds for every try of the request:
+// never for network_error (the contract leaves it out) or an unknown, never
+// without a request id, and never when the record of earlier tries cannot be read.
+func (c *terminalCharger) confirmed(out outcome) outcome {
+	if out.approved || out.reason == "network_error" || out.reason == errOutcomeUnknown || c.requestID == "" {
+		out.notCharged = false
+	} else if _, err := readAttempts(c.kv); err != nil {
+		out.notCharged = false
+	}
+	return out
 }
 
 // settleEarlier looks up the payment an earlier try of this request left open,
@@ -159,7 +179,7 @@ func (c *terminalCharger) settleEarlier() (out outcome, done bool) {
 	case piPaid:
 		return c.closed(c.paid(rec.Ref)), true
 	case piCancelled:
-		out = c.closed(refused("previous_attempt_settled"))
+		out = c.closed(ended("previous_attempt_settled"))
 		return out, c.elapsed() > retryStartBudget
 	}
 	return refused(errOutcomeUnknown), true
@@ -181,7 +201,7 @@ func (c *terminalCharger) charge() outcome {
 	// livemode that differs from the host mode refuses BEFORE any payment call.
 	if c.hostMode != "" {
 		if reason := c.checkReaderMode(); reason != "" {
-			return refused(reason)
+			return ended(reason)
 		}
 	}
 	rec, _ := findAttempt(c.kv, c.requestID)
@@ -208,6 +228,9 @@ func (c *terminalCharger) charge() outcome {
 	if c.requestID != "" {
 		form += "&metadata[ut_request_id]=" + url.QueryEscape(c.requestID)
 	}
+	if storeIDRe.MatchString(c.storeID) {
+		form += "&metadata[ut_store]=" + c.storeID
+	}
 	body, status, ok := c.api.call("POST", "/v1/payment_intents", form, idem)
 	if !ok {
 		// Keep the key: Stripe returns the same PaymentIntent if this
@@ -215,7 +238,7 @@ func (c *terminalCharger) charge() outcome {
 		return refused("network_error")
 	}
 	if status == 401 {
-		return refused(hostKeyReason(declineInvalidKey, c.hostMode))
+		return ended(hostKeyReason(declineInvalidKey, c.hostMode))
 	}
 	var pi struct {
 		ID    string      `json:"id"`
@@ -227,7 +250,7 @@ func (c *terminalCharger) charge() outcome {
 		// 24 h; move on to a new key so a retry can succeed. An unprocessed
 		// card_present PaymentIntent can't be charged, so this is safe.
 		_ = putAttempt(c.kv, attemptEntry{ID: c.requestID, Seq: rec.Seq + 1})
-		return refused(firstNonEmpty(pi.Error.Code, "create_failed"))
+		return ended(firstNonEmpty(pi.Error.Code, "create_failed"))
 	}
 	rec.Ref, rec.Reader = pi.ID, c.readerID
 	rec.At = c.clk.now().Unix()
@@ -239,9 +262,14 @@ func (c *terminalCharger) charge() outcome {
 		case piPaid:
 			return c.paid(pi.ID)
 		case piCancelled:
-			return refused(declineStartFailed)
+			return ended(declineStartFailed)
 		}
 		return refused(errOutcomeUnknown)
+	}
+
+	// A cancel that came before the payment was stored: it never reaches the reader.
+	if cancelAsked(c.kv, c.requestID, c.start) {
+		return c.stop(pi.ID, false)
 	}
 
 	// 2. Tell the reader to collect + process the payment. One PaymentIntent is
@@ -267,7 +295,7 @@ func (c *terminalCharger) charge() outcome {
 			if !ok {
 				return refused("network_error")
 			}
-			return refused(firstNonEmpty(rd.Error.Code, rd.Error.Type, "reader_error"))
+			return ended(firstNonEmpty(rd.Error.Code, rd.Error.Type, "reader_error"))
 		default:
 			return refused("outcome_unknown")
 		}
@@ -285,7 +313,10 @@ func (c *terminalCharger) charge() outcome {
 		case piPaid:
 			return c.paid(pi.ID)
 		case piCancelled:
-			return refused("canceled")
+			return ended(declineCancelled)
+		}
+		if cancelAsked(c.kv, c.requestID, c.start) {
+			return c.stop(pi.ID, true)
 		}
 		if declined != "" && st == "requires_payment_method" && c.readerActionFailed() {
 			// The card was declined and the reader gave up on this payment
@@ -298,7 +329,7 @@ func (c *terminalCharger) charge() outcome {
 			case piPaid:
 				return c.paid(pi.ID)
 			case piCancelled:
-				return refused(declined)
+				return ended(declined)
 			}
 			return refused("outcome_unknown")
 		}
@@ -310,7 +341,7 @@ func (c *terminalCharger) charge() outcome {
 			case piPaid:
 				return c.paid(pi.ID)
 			case piCancelled:
-				return refused(declineCancelled)
+				return ended(declineCancelled)
 			}
 			return refused("outcome_unknown")
 		}
@@ -323,9 +354,20 @@ func (c *terminalCharger) charge() outcome {
 	case piPaid:
 		return c.paid(pi.ID)
 	case piCancelled:
-		return refused("reader_timeout")
+		return ended("reader_timeout")
 	}
 	return refused("outcome_unknown")
+}
+
+// stop ends pi after a cancel was asked: a tap that went through is still paid.
+func (c *terminalCharger) stop(pi string, onReader bool) outcome {
+	switch c.settle(pi, false, onReader) {
+	case piPaid:
+		return c.paid(pi)
+	case piCancelled:
+		return ended(declineCancelled)
+	}
+	return refused(errOutcomeUnknown)
 }
 
 // readerActionFailed reports whether the reader's current action ended

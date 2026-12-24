@@ -232,6 +232,9 @@ func (hostBlobs) get(name string) ([]byte, bool, error) {
 		return nil, false, nil
 	}
 	if h < 0 {
+		if h == -2 {
+			return nil, false, fmt.Errorf("blob_get_open %q: %w", name, errBlobDenied)
+		}
 		return nil, false, fmt.Errorf("blob_get_open %q: %s", name, hostCode(h, "blob:own"))
 	}
 	var out []byte
@@ -263,6 +266,7 @@ var (
 var (
 	persistResult = true
 	curEventID    string
+	notCharged    bool   // the next decline says not_charged (terminal.go confirmed)
 	chargeEventID string // set for an .authorize event until its earlier try is settled (attempts.go chargeDecline)
 	refundEventID string // set for a .refund event (refundopen.go decline)
 )
@@ -338,11 +342,11 @@ func decline(amount int64, currency, reason string) {
 	if refundEventID != "" {
 		reason = pluginRefunds.decline(refundEventID, reason)
 	}
-	fields := declineFields(amount, currency, reason)
+	fields := declineFields(amount, currency, reason, notCharged)
 	if persistResult {
 		saveAuthorizeResult(pluginKV, fields, nil)
 	}
-	result := declineAnswer(amount, currency, reason)
+	result := declineAnswer(amount, currency, reason, notCharged)
 	logf("stripe: DECLINED %d %s (%s)", amount, currency, scrubRefs(reason))
 	_, _ = os.Stdout.Write(append(result, '\n'))
 	os.Exit(declined)
@@ -409,6 +413,12 @@ func main() {
 		statusMain(ev.Payload)
 	}
 
+	// The cashier's Cancel (cancel.go): only asks, always exit 0.
+	if strings.HasSuffix(ev.Type, ".cancel") {
+		persistResult = false
+		cancelMain(ev.Payload)
+	}
+
 	// Capability hooks (receipt, display, disputes, tipping, capture, release):
 	// read/act answers, never an authorize result (caps_hooks.go).
 	if kind := capHookKind(ev.Type); kind != "" {
@@ -443,7 +453,7 @@ func main() {
 	c := &terminalCharger{
 		api: hostStripe{sk: sk}, clk: realClock{}, kv: pluginKV,
 		sk: sk, currency: currency, readerID: readerID, hostMode: hostMode,
-		requestID: ev.ID, amount: amount, start: start,
+		requestID: ev.ID, storeID: ev.Payload.StoreID, amount: amount, start: start,
 	}
 	// Dark gate (darkgate.go): legacy options while the preview is off.
 	opts := capsOptions(setting, ev.Payload)
@@ -453,6 +463,7 @@ func main() {
 			out.tip = reportedTip(out, opts)
 			approveOutcome(amount, firstNonEmpty(currency, declinedCurrency(savedCurrency, ev.Payload.Currency, shop)), out)
 		}
+		notCharged = out.notCharged
 		decline(amount, currency, out.reason)
 	}
 	// Pay again: the earlier payment comes before every refusal below.
@@ -505,6 +516,25 @@ func statusMain(p eventPayload) {
 		out = statusAnswer(hostStripe{sk: sk}, pluginKV, realClock{}, p, mode, capsHooksEnabled(setting))
 	}
 	_, _ = os.Stdout.Write(append(out, '\n'))
+	os.Exit(approved)
+}
+
+// cancelMain answers payment.stripe.cancel and exits 0. Without a usable key it
+// is only written down: the running authorize has its own credential.
+func cancelMain(p eventPayload) {
+	sk, mode, reason := resolveKey(p, setting("stripe_secret_key"))
+	if reason == "" && sk == "" {
+		reason = "no_secret_key"
+	}
+	var api stripeAPI
+	if reason == "" {
+		api = hostStripe{sk: sk}
+	}
+	out := cancelAnswer(api, pluginKV, time.Now(), p)
+	if reason != "" && answerOK(out) {
+		out = hookFail(reason, nil)
+	}
+	_, _ = os.Stdout.Write(append(remapKeyError(out, mode), '\n'))
 	os.Exit(approved)
 }
 
