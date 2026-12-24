@@ -58,6 +58,10 @@ type outcome struct {
 	authCode string // PaymentIntent id when approved
 	reason   string // decline code otherwise
 	tip      int64  // on-reader tip in minor units, 0 when none (read back from Stripe)
+	held     bool   // authorised, NOT captured (holds.go)
+	// Unix time the hold ends; estimated when Stripe did not state it.
+	captureBefore          int64
+	captureBeforeEstimated bool
 }
 
 type terminalCharger struct {
@@ -77,8 +81,10 @@ type terminalCharger struct {
 	tipOff         bool   // process_config[skip_tipping]=true: never show the reader's tip screen
 	customerCancel bool   // process_config[enable_customer_cancellation]=true
 	receiptEmail   string // PaymentIntent receipt_email (validated; never logged)
+	hold           bool   // authorise only: approve on requires_capture and leave it held (holds.go)
 
-	lastTotal, lastTip int64 // PaymentIntent amount and amount_details.tip.amount from the latest read
+	lastStatus         string // status of the latest PaymentIntent read
+	lastTotal, lastTip int64  // PaymentIntent amount and amount_details.tip.amount from the latest read
 }
 
 // PaymentIntent outcomes this flow distinguishes.
@@ -98,7 +104,12 @@ func (c *terminalCharger) elapsed() time.Duration { return c.clk.now().Sub(c.sta
 // paid turns "the card was authorised" into the final verdict. With manual
 // capture the money is only held until captured (caps.go captureHeld).
 func (c *terminalCharger) paid(pi string) outcome {
-	if c.manual {
+	if c.hold {
+		return c.heldOutcome(pi)
+	}
+	// Held money is never reported as paid, also when an earlier try of this
+	// request was a hold or used manual capture.
+	if c.manual || c.lastStatus == statusHeld {
 		if o, done := c.captureHeld(pi); done {
 			return o
 		}
@@ -151,10 +162,15 @@ func (c *terminalCharger) run() outcome {
 		idem = fmt.Sprintf("ut-%s-%d", c.requestID, rec.Seq)
 	}
 	captureMethod := "automatic"
-	if c.manual {
+	if c.manual || c.hold {
 		captureMethod = "manual"
 	}
 	form := fmt.Sprintf("amount=%d&currency=%s&payment_method_types[]=card_present&capture_method=%s", c.amount, c.currency, captureMethod)
+	if c.hold {
+		// Lets the shop raise the hold later when the card allows it
+		// (docs.stripe.com/terminal/features/incremental-authorizations).
+		form += "&payment_method_options[card_present][request_incremental_authorization_support]=true"
+	}
 	if validReceiptEmail(c.receiptEmail) {
 		form += "&receipt_email=" + url.QueryEscape(c.receiptEmail)
 	}
@@ -186,8 +202,9 @@ func (c *terminalCharger) run() outcome {
 	rec.At = c.clk.now().Unix()
 	putAttempt(c.kv, rec)
 
-	// 2. Tell the reader to collect + process the payment.
-	body, _, ok = c.api.call("POST", "/v1/terminal/readers/"+c.readerID+"/process_payment_intent", "payment_intent="+pi.ID+c.processConfig(), "")
+	// 2. Tell the reader to collect + process the payment. One PaymentIntent is
+	// handed to a reader once, so its id is the key.
+	body, _, ok = c.api.call("POST", "/v1/terminal/readers/"+c.readerID+"/process_payment_intent", "payment_intent="+pi.ID+c.processConfig(), "ut-proc-"+pi.ID)
 	var rd struct {
 		Error stripeError `json:"error"`
 	}
@@ -312,6 +329,7 @@ func (c *terminalCharger) state(pi string) (status, declined string) {
 		} `json:"last_payment_error"`
 	}
 	_ = json.Unmarshal(body, &p)
+	c.lastStatus = p.Status
 	if p.Amount > 0 {
 		c.lastTotal, c.lastTip = p.Amount, 0
 		if p.Detail != nil && p.Detail.Tip != nil && p.Detail.Tip.Amount != nil {
@@ -325,9 +343,8 @@ func (c *terminalCharger) state(pi string) (status, declined string) {
 }
 
 // classify maps a PaymentIntent status to this flow's outcomes.
-// requires_capture counts as paid only because every PaymentIntent here is
-// created with capture_method=automatic; manual capture would need a
-// capture step before approving.
+// requires_capture means the card was authorised; paid() then captures it, or
+// reports it as held when the till asked for a hold. It is never "paid" as is.
 func classify(status string) string {
 	switch status {
 	case "succeeded", "requires_capture":

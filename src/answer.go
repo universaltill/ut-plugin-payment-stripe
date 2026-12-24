@@ -16,3 +16,24 @@ func declineFields(amount int64, currency, reason string) map[string]any {
 		"outcome": "declined", "decline_code": reason,
 	}
 }
+
+// approvedFields is the approve answer. Every optional field is left out when
+// it has nothing to say, so an ordinary approval is byte for byte unchanged.
+// tip_amount: an on-reader tip, minor units. held: authorised, NOT captured;
+// capture_before (unix) is when the hold ends.
+func approvedFields(amount int64, currency string, out outcome) map[string]any {
+	f := map[string]any{
+		"provider": "stripe", "amount": amount, "currency": currency,
+		"outcome": "approved", "auth_code": out.authCode,
+	}
+	if out.tip > 0 {
+		f["tip_amount"] = out.tip
+	}
+	if out.held {
+		f["held"], f["capture_before"] = true, out.captureBefore
+		if out.captureBeforeEstimated {
+			f["capture_before_estimated"] = true
+		}
+	}
+	return f
+}

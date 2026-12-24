@@ -106,22 +106,26 @@ type origPayment struct {
 }
 
 type eventPayload struct {
-	Amount             int64         `json:"amount"`
-	SaleID             string        `json:"sale_id"`
-	OriginalSaleID     string        `json:"original_sale_id"`
-	Currency           string        `json:"currency"`
-	Reversal           bool          `json:"reversal"`
-	AuthorizeRequestID string        `json:"authorize_request_id"`
-	TransactionRef     string        `json:"transaction_ref"`
-	ReaderID           string        `json:"reader_id"`    // ut-docs#6566: per-call reader (authorize)
-	ReaderKind         string        `json:"reader_kind"`  // display only
-	Op                 string        `json:"op"`           // payment.stripe.readers: "state"
-	Readers            []string      `json:"readers"`      // payment.stripe.readers: refs to check
-	LocationID         string        `json:"location_id"`  // payment.stripe.readers op "list": optional tml_ filter
-	Email              string        `json:"email"`        // payment.stripe.receipt op "send"; authorize: receipt_email (never logged)
-	Cart               *cartIn       `json:"cart"`         // payment.stripe.display op "show"
-	TipPercents        []int         `json:"tip_percents"` // payment.stripe.tipping op "apply" (else the setting)
-	OriginalPayments   []origPayment `json:"original_payments"`
+	Amount             int64    `json:"amount"`
+	SaleID             string   `json:"sale_id"`
+	OriginalSaleID     string   `json:"original_sale_id"`
+	Currency           string   `json:"currency"`
+	Reversal           bool     `json:"reversal"`
+	AuthorizeRequestID string   `json:"authorize_request_id"`
+	TransactionRef     string   `json:"transaction_ref"`
+	ReaderID           string   `json:"reader_id"`    // ut-docs#6566: per-call reader (authorize)
+	ReaderKind         string   `json:"reader_kind"`  // display only
+	Op                 string   `json:"op"`           // payment.stripe.readers: "state"
+	Readers            []string `json:"readers"`      // payment.stripe.readers: refs to check
+	LocationID         string   `json:"location_id"`  // payment.stripe.readers op "list": optional tml_ filter
+	Email              string   `json:"email"`        // payment.stripe.receipt op "send"; authorize: receipt_email (never logged)
+	Cart               *cartIn  `json:"cart"`         // payment.stripe.display op "show"
+	TipPercents        []int    `json:"tip_percents"` // payment.stripe.tipping op "apply" (else the setting)
+	// Hold: authorise only, capture later (payment.stripe.capture/.release).
+	Hold bool `json:"hold"`
+	// Tip is the tip already inside Amount (core's own tip entry).
+	Tip              int64         `json:"tip"`
+	OriginalPayments []origPayment `json:"original_payments"`
 	// Host-supplied short-lived credential for THIS call only (ADR-0260): never
 	// stored, logged or echoed. HostMode is "test" or "live".
 	HostCredential string `json:"host_credential"`

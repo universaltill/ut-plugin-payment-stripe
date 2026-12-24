@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -32,6 +33,9 @@ const (
 	maxDescRunes = 60 // [U] same
 	maxCartMinor = 99_999_999
 )
+
+// nowFn is the wall clock; tests replace it.
+var nowFn = time.Now
 
 func hookOK(extra map[string]any) []byte {
 	m := map[string]any{"ok": true}
@@ -536,69 +540,6 @@ func tippingAnswer(api stripeAPI, p eventPayload, percents []int, currency strin
 	return hookFail("invalid_op", nil)
 }
 
-// ---- capture / release of a held authorisation -----------------------------------------
-
-// captureAnswer captures (or, with release, cancels) a PaymentIntent held by
-// manual capture. Amount > 0 captures that much (documented amount_to_capture,
-// the rest of the hold is released). The real state is read back and reported;
-// a hold is never cancelled by the capture hook, and release never touches a
-// PaymentIntent that is not waiting for capture.
-func captureAnswer(api stripeAPI, p eventPayload, release bool) []byte {
-	ref := p.TransactionRef
-	if !validPIRef(ref) {
-		return hookFail("invalid_transaction_ref", nil)
-	}
-	if p.Amount < 0 {
-		return hookFail("invalid_amount", nil)
-	}
-	read := func() (string, string) {
-		body, status, ok := api.call("GET", "/v1/payment_intents/"+ref, "", "")
-		if !ok {
-			return "", "network_error"
-		}
-		if status != 200 {
-			return "", apiReason(status, body)
-		}
-		var s struct {
-			Status string `json:"status"`
-		}
-		_ = json.Unmarshal(body, &s)
-		return cleanASCII(s.Status, 40), ""
-	}
-	if release {
-		st, reason := read()
-		if reason != "" {
-			return hookFail(reason, nil)
-		}
-		if st != "requires_capture" {
-			return hookFail("not_held", map[string]any{"status": st})
-		}
-		api.call("POST", "/v1/payment_intents/"+ref+"/cancel", "", "")
-		st, reason = read()
-		if reason != "" {
-			return hookFail(reason, nil)
-		}
-		if st != "canceled" {
-			return hookFail("outcome_unknown", map[string]any{"status": st})
-		}
-		return hookOK(map[string]any{"status": st})
-	}
-	form, key := "", "ut-cap-"+ref
-	if p.Amount > 0 {
-		form = fmt.Sprintf("amount_to_capture=%d", p.Amount)
-		key = fmt.Sprintf("%s-%d", key, p.Amount)
-	}
-	api.call("POST", "/v1/payment_intents/"+ref+"/capture", form, key)
-	st, reason := read()
-	if reason != "" {
-		return hookFail(reason, nil)
-	}
-	if st != "succeeded" {
-		return hookFail(declineCaptureFailed, map[string]any{"status": st})
-	}
-	return hookOK(map[string]any{"status": st})
-}
-
 // ---- routing ---------------------------------------------------------------------------
 
 // Capability hook kinds: the last segment of the event type
@@ -611,6 +552,7 @@ const (
 	hookTipping  = "tipping"
 	hookCapture  = "capture"
 	hookRelease  = "release"
+	hookIncr     = "increment"
 
 	captureManual = "manual"
 	tipModeOff    = "off"
@@ -623,7 +565,7 @@ func capHookKind(evType string) string {
 		return ""
 	}
 	switch k := strings.TrimPrefix(evType, prefix); k {
-	case hookReceipt, hookDisplay, hookDisputes, hookTipping, hookCapture, hookRelease:
+	case hookReceipt, hookDisplay, hookDisputes, hookTipping, hookCapture, hookRelease, hookIncr:
 		return k
 	}
 	return ""
@@ -642,9 +584,14 @@ func capHookRun(kind string, api stripeAPI, p eventPayload, tipPercents, currenc
 	case hookTipping:
 		return tippingAnswer(api, p, parseTipPercents(tipPercents), currency)
 	case hookCapture:
-		return captureAnswer(api, p, false)
+		if p.Op == "status" {
+			return holdStatusAnswer(api, p)
+		}
+		return captureAnswer(api, p)
 	case hookRelease:
-		return captureAnswer(api, p, true)
+		return releaseAnswer(api, p)
+	case hookIncr:
+		return incrementAnswer(api, p)
 	}
 	return hookFail("invalid_op", nil)
 }

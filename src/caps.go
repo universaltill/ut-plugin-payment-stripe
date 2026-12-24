@@ -31,7 +31,7 @@ const (
 // processConfig is the extra form for process_payment_intent ("" = none).
 func (c *terminalCharger) processConfig() string {
 	var s string
-	if c.tipOff {
+	if c.tipOff || c.hold {
 		s += "&process_config[skip_tipping]=true"
 	}
 	if c.customerCancel {

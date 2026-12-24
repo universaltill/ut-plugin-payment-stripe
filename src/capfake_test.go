@@ -26,6 +26,10 @@ type capPI struct {
 	Amount, Tip                          int64
 	Charge                               string
 	Canceled                             bool
+	Received                             int64 // amount_received after capture
+	Created, CaptureBefore               int64 // charge.created, card_present.capture_before (0 = null)
+	Incremental                          bool  // incremental_authorization_supported
+	Live                                 bool
 }
 
 type capReader struct {
@@ -46,12 +50,15 @@ type capWire struct {
 	dispute []map[string]any
 	reqs    []wireReq
 
-	n           int
-	tipEnabled  bool  // a Configuration with tipping reaches the reader (not modelled by hierarchy)
-	tipPicked   int64 // what the customer picks on the reader
-	cancelOnTap bool  // the customer presses the reader's cancel button
-	failCapture bool  // capture answers an api_error
-	failCancel  bool  // PaymentIntent cancel answers an api_error
+	n             int
+	tipEnabled    bool  // a Configuration with tipping reaches the reader (not modelled by hierarchy)
+	tipPicked     int64 // what the customer picks on the reader
+	cancelOnTap   bool  // the customer presses the reader's cancel button
+	failCapture   bool  // capture answers an api_error
+	failCancel    bool  // PaymentIntent cancel answers an api_error
+	refuseCap     bool  // capture answers a definite 4xx and changes nothing
+	captureAnyway bool  // single-message card: captured at once in spite of capture_method=manual
+	declineIncr   bool  // increment_authorization answers card_declined
 }
 
 func newCapWire(t *testing.T) (*capWire, *httptest.Server) {
@@ -88,16 +95,25 @@ func (w *capWire) last(method, suffix string) (wireReq, bool) {
 
 func (w *capWire) piJSON(p *capPI, expand bool) map[string]any {
 	m := map[string]any{"id": p.ID, "object": "payment_intent", "status": p.Status, "amount": p.Amount,
-		"currency": p.Currency, "capture_method": p.Capture, "amount_details": map[string]any{"tip": map[string]any{}}}
+		"currency": p.Currency, "capture_method": p.Capture, "livemode": p.Live, "amount_received": p.Received, "amount_details": map[string]any{"tip": map[string]any{}}}
 	if p.Tip > 0 || (p.Status == "succeeded" || p.Status == "requires_capture") && w.tipEnabled {
 		m["amount_details"] = map[string]any{"tip": map[string]any{"amount": p.Tip}}
+	}
+	m["amount_capturable"] = 0
+	if p.Status == "requires_capture" {
+		m["amount_capturable"] = p.Amount
 	}
 	if p.Email != "" {
 		m["receipt_email"] = p.Email
 	}
 	if p.Charge != "" {
 		if expand {
-			m["latest_charge"] = map[string]any{"id": p.Charge, "payment_method_details": map[string]any{"card_present": map[string]any{
+			var before any
+			if p.CaptureBefore > 0 {
+				before = p.CaptureBefore
+			}
+			m["latest_charge"] = map[string]any{"id": p.Charge, "created": p.Created, "payment_method_details": map[string]any{"card_present": map[string]any{
+				"capture_before": before, "incremental_authorization_supported": p.Incremental,
 				"brand": "visa", "last4": "4242", "read_method": "contactless_emv",
 				"receipt": map[string]any{"account_type": "credit", "application_preferred_name": "Stripe Credit",
 					"dedicated_file_name": "A0000000031010", "authorization_response_code": "00",
@@ -161,6 +177,10 @@ func (w *capWire) handler(rw http.ResponseWriter, r *http.Request) {
 		send(200, w.piJSON(pi, false))
 	case len(parts) == 4 && parts[1] == "payment_intents" && parts[3] == "capture":
 		pi := w.pis[parts[2]]
+		if w.refuseCap {
+			apiErr(400, "charge_expired_for_capture")
+			return
+		}
 		if pi == nil || w.failCapture {
 			send(500, map[string]any{"error": map[string]any{"type": "api_error"}})
 			return
@@ -175,10 +195,27 @@ func (w *capWire) handler(rw http.ResponseWriter, r *http.Request) {
 				apiErr(400, "amount_too_large")
 				return
 			}
-			pi.Amount = n
+			pi.Received = n
+		} else {
+			pi.Received = pi.Amount
 		}
 		pi.Status = "succeeded"
 		send(200, w.piJSON(pi, false))
+	case len(parts) == 4 && parts[1] == "payment_intents" && parts[3] == "increment_authorization":
+		// docs.stripe.com/api/payment_intents/increment_authorization
+		pi := w.pis[parts[2]]
+		n, _ := strconv.ParseInt(form.Get("amount"), 10, 64)
+		switch {
+		case pi == nil:
+			apiErr(404, "resource_missing")
+		case pi.Status != "requires_capture" || !pi.Incremental || n <= pi.Amount:
+			apiErr(400, "payment_intent_unexpected_state")
+		case w.declineIncr:
+			apiErr(402, "card_declined")
+		default:
+			pi.Amount = n
+			send(200, w.piJSON(pi, false))
+		}
 	case len(parts) == 4 && parts[1] == "payment_intents" && parts[3] == "cancel":
 		pi := w.pis[parts[2]]
 		if pi == nil || w.failCancel {
@@ -250,6 +287,13 @@ func (w *capWire) handler(rw http.ResponseWriter, r *http.Request) {
 			}
 		}
 		send(200, map[string]any{"id": parts[3], "tipping": tip})
+	case p == "/v1/refunds" && r.Method == "POST":
+		pi := w.pis[form.Get("payment_intent")]
+		if pi == nil || pi.Status != "succeeded" {
+			apiErr(400, "payment_intent_unexpected_state")
+			return
+		}
+		send(200, map[string]any{"id": "re_1", "status": "succeeded"})
 	case p == "/v1/disputes" && r.Method == "GET":
 		var out []map[string]any
 		for _, d := range w.dispute {
@@ -340,11 +384,32 @@ func (w *capWire) present(id string, send func(int, any), apiErr func(int, strin
 	}
 	pi.Charge = "ch_" + pi.ID
 	pi.Status = "succeeded"
-	if pi.Capture == "manual" {
+	pi.Created = 1_700_000_000
+	if pi.Capture == "manual" && !w.captureAnyway {
 		pi.Status = "requires_capture"
+	} else {
+		pi.Received = pi.Amount
 	}
 	rd.Action["status"] = "succeeded"
 	send(200, w.readerJSON(id, rd))
+}
+
+// lossyAPI performs every call but loses the answer of a POST whose path ends
+// with suffix, the way a dropped connection does: Stripe may have acted.
+type lossyAPI struct {
+	inner  stripeAPI
+	suffix string
+	drop   bool // the request itself never reached Stripe
+}
+
+func (l lossyAPI) call(method, path, form, idemKey string) ([]byte, int, bool) {
+	if method == "POST" && strings.HasSuffix(path, l.suffix) {
+		if !l.drop {
+			l.inner.call(method, path, form, idemKey)
+		}
+		return nil, 0, false
+	}
+	return l.inner.call(method, path, form, idemKey)
 }
 
 // capWorld builds a charger on the loopback with a fake clock.

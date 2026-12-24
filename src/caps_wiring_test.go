@@ -6,7 +6,7 @@ import (
 )
 
 func TestCapHookKindRoutesOnlyStripeKeyHooks(t *testing.T) {
-	for _, k := range []string{"receipt", "display", "disputes", "tipping", "capture", "release"} {
+	for _, k := range []string{"receipt", "display", "disputes", "tipping", "capture", "release", "increment"} {
 		if got := capHookKind("payment.stripe." + k); got != k {
 			t.Errorf("%s -> %q", k, got)
 		}
@@ -38,7 +38,7 @@ func TestManifestDeclaresEveryCapabilityHookAndSetting(t *testing.T) {
 	for _, h := range m.Hooks {
 		have[h.Event] = true
 	}
-	for _, k := range []string{"receipt", "display", "disputes", "tipping", "capture", "release"} {
+	for _, k := range []string{"receipt", "display", "disputes", "tipping", "capture", "release", "increment"} {
 		if !have["payment.stripe."+k] {
 			t.Errorf("hook payment.stripe.%s not declared", k)
 		}

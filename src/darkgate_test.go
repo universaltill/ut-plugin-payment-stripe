@@ -25,7 +25,7 @@ func TestCapsOptionsAreLegacyWhileThePreviewIsOff(t *testing.T) {
 		for k, v := range on {
 			m[k] = v
 		}
-		if got := capsOptions(settingsOf(m), "buyer@example.com"); got != (capsOpts{}) {
+		if got := capsOptions(settingsOf(m), eventPayload{Email: "buyer@example.com"}); got != (capsOpts{}) {
 			t.Errorf("flag %q: options %+v, want the legacy zero value", flag, got)
 		}
 		if capsHooksEnabled(settingsOf(m)) {
@@ -42,14 +42,14 @@ func TestCapsOptionsFollowTheSettingsOnceThePreviewIsOn(t *testing.T) {
 		"stripe_customer_cancel": "true",
 	}
 	want := capsOpts{manual: true, tipOff: true, customerCancel: true, reportTip: true, receiptEmail: "buyer@example.com"}
-	if got := capsOptions(settingsOf(m), "buyer@example.com"); got != want {
+	if got := capsOptions(settingsOf(m), eventPayload{Email: "buyer@example.com"}); got != want {
 		t.Fatalf("options %+v, want %+v", got, want)
 	}
 	if !capsHooksEnabled(settingsOf(m)) {
 		t.Fatal("capability hooks must run once the preview is on")
 	}
 	// Defaults with the preview on: still the legacy charge, tip read back only.
-	got := capsOptions(settingsOf(map[string]string{capsFlagSetting: "true", "stripe_capture_method": "automatic", "stripe_tip_mode": "account"}), "")
+	got := capsOptions(settingsOf(map[string]string{capsFlagSetting: "true", "stripe_capture_method": "automatic", "stripe_tip_mode": "account"}), eventPayload{})
 	if got != (capsOpts{reportTip: true}) {
 		t.Fatalf("defaults with the preview on: %+v", got)
 	}
@@ -197,7 +197,7 @@ func TestChargerOptionsWiring(t *testing.T) {
 	all := map[string]string{"stripe_capture_method": captureManual, "stripe_tip_mode": tipModeOff, "stripe_customer_cancel": "true"}
 	// Dark: every capability setting on, the flag off -> the legacy request.
 	wDark, cDark := capWorld(t, nil)
-	applyCaps(cDark, capsOptions(settingsOf(all), "buyer@example.com"))
+	applyCaps(cDark, capsOptions(settingsOf(all), eventPayload{Email: "buyer@example.com"}))
 	wDark.tipEnabled, wDark.tipPicked = true, 150
 	out := cDark.run()
 	wLegacy, cLegacy := capWorld(t, nil)
@@ -216,7 +216,7 @@ func TestChargerOptionsWiring(t *testing.T) {
 	if dProc.form.Encode() != lProc.form.Encode() {
 		t.Fatalf("dark process body differs from legacy:\n%s\n%s", dProc.form.Encode(), lProc.form.Encode())
 	}
-	if reportedTip(out, capsOptions(settingsOf(all), "")) != 0 {
+	if reportedTip(out, capsOptions(settingsOf(all), eventPayload{})) != 0 {
 		t.Fatal("dark authorize must report no tip_amount")
 	}
 	// Preview on: the options reach the charger and the tip is reported.
@@ -225,11 +225,11 @@ func TestChargerOptionsWiring(t *testing.T) {
 		on[k] = v
 	}
 	_, cOn := capWorld(t, nil)
-	applyCaps(cOn, capsOptions(settingsOf(on), "buyer@example.com"))
+	applyCaps(cOn, capsOptions(settingsOf(on), eventPayload{Email: "buyer@example.com"}))
 	if !cOn.manual || !cOn.tipOff || !cOn.customerCancel || cOn.receiptEmail != "buyer@example.com" {
 		t.Fatalf("options not applied: %+v", cOn)
 	}
-	if reportedTip(outcome{approved: true, tip: 150}, capsOptions(settingsOf(on), "")) != 150 {
+	if reportedTip(outcome{approved: true, tip: 150}, capsOptions(settingsOf(on), eventPayload{})) != 150 {
 		t.Fatal("preview on must report the tip")
 	}
 }
@@ -237,7 +237,7 @@ func TestChargerOptionsWiring(t *testing.T) {
 func TestCapHookAnswerDarkMakesNoCall(t *testing.T) {
 	w, srv := newCapWire(t)
 	api := httpStripe{srv.URL}
-	for _, kind := range []string{"receipt", "display", "disputes", "tipping", "capture", "release"} {
+	for _, kind := range []string{"receipt", "display", "disputes", "tipping", "capture", "release", "increment"} {
 		m := answerMap(t, capHookAnswer(kind, settingsOf(map[string]string{"stripe_secret_key": "sk_test_x"}), api, eventPayload{TransactionRef: "pi_1", ReaderID: "tmr_1"}, ""))
 		if m["ok"] != false || m["error"] != "not_enabled" {
 			t.Errorf("%s dark answer %v", kind, m)

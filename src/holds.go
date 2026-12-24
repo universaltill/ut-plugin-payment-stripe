@@ -1,0 +1,251 @@
+package main
+
+// Pre-authorisation and later capture (ut-docs#8563). The authorize call with
+// "hold": true authorises the card and leaves the money held; these hooks
+// finish it. Documented (read 2026-12-24):
+//   - docs.stripe.com/terminal/payments/collect-card-payment#capture-payment:
+//     capture_method=manual, "must manually capture within two days or the
+//     authorization expires and funds are released".
+//   - docs.stripe.com/api/payment_intents/capture: amount_to_capture <= the
+//     authorised amount, the rest is released (final_capture defaults true).
+//   - docs.stripe.com/terminal/features/incremental-authorizations: a capture
+//     ABOVE the hold makes Stripe try to authorise more. This plugin never does
+//     that silently: raising a hold is its own hook.
+//   - docs.stripe.com/api/payment_intents/cancel: cancelling a
+//     requires_capture PaymentIntent releases the hold.
+//   - docs.stripe.com/api/charges/object card_present.capture_before: when the
+//     hold ends.
+//
+// Rules: read first, refuse before any money call; after a money call the
+// verdict comes from reading the PaymentIntent back; what cannot be read, or a
+// lost or 5xx answer that left no trace yet, is outcome_unknown.
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+const (
+	declineHoldNotSupported = "hold_not_supported"
+	errOutcomeUnknown       = "outcome_unknown"
+
+	statusHeld     = "requires_capture"
+	statusCaptured = "succeeded"
+	statusCanceled = "canceled"
+
+	holdWindow = 2 * 24 * time.Hour // when Stripe states no capture_before
+	holdWarnAt = 12 * time.Hour     // expires_soon from here on
+)
+
+// holdRefused: a hold request this call cannot keep must be refused before any
+// Stripe call. Charging instead would take money the shop only asked to hold.
+func holdRefused(evType string, p eventPayload, capsOn bool) bool {
+	return p.Hold && strings.HasSuffix(evType, ".authorize") && (!capsOn || isTapEvent(evType))
+}
+
+// holdEnds is when the hold expires; estimated when Stripe did not say.
+func holdEnds(i piInfo) (unix int64, estimated bool) {
+	if i.Card.CaptureBefore > 0 {
+		return i.Card.CaptureBefore, false
+	}
+	from := i.ChargedAt
+	if from <= 0 {
+		from = nowFn().Unix()
+	}
+	return from + int64(holdWindow/time.Second), true
+}
+
+// idemKey joins the parts of an Idempotency-Key; an empty request id is left
+// out. The request id makes a new attempt a new request: Stripe replays a
+// stored error for a reused key for at least 24 h.
+func idemKey(parts ...string) string {
+	var keep []string
+	for _, p := range parts {
+		if p != "" {
+			keep = append(keep, p)
+		}
+	}
+	return strings.Join(keep, "-")
+}
+
+func sameCurrency(asked, have string) bool {
+	return asked == "" || strings.EqualFold(strings.TrimSpace(asked), have)
+}
+
+// holdStatusAnswer is capture op "status": read-only.
+func holdStatusAnswer(api stripeAPI, p eventPayload) []byte {
+	if !validPIRef(p.TransactionRef) {
+		return hookFail("invalid_transaction_ref", nil)
+	}
+	i, reason := readPI(api, p.TransactionRef)
+	if reason != "" {
+		return hookFail(reason, nil)
+	}
+	out := map[string]any{"status": i.Status, "held": i.Status == statusHeld, "currency": i.Currency,
+		"held_amount": i.Capturable, "captured_amount": i.Received, "expires_soon": false}
+	if i.Status == statusHeld {
+		ends, est := holdEnds(i)
+		left := ends - nowFn().Unix()
+		if left < 0 {
+			left = 0
+		}
+		out["capture_before"], out["capture_before_estimated"], out["seconds_left"] = ends, est, left
+		out["expires_soon"] = left <= int64(holdWarnAt/time.Second)
+		out["can_increment"] = i.Card.Incremental
+	}
+	return hookOK(out)
+}
+
+// indeterminate: the request may have been carried out although no usable
+// answer came back.
+func indeterminate(status int, ok bool) bool { return !ok || status >= 500 }
+
+// captureAnswer takes p.Amount (required, minor units) out of a hold; the rest
+// is released. It never cancels the hold and never takes more than is held.
+func captureAnswer(api stripeAPI, p eventPayload) []byte {
+	ref := p.TransactionRef
+	if !validPIRef(ref) {
+		return hookFail("invalid_transaction_ref", nil)
+	}
+	if p.Amount <= 0 {
+		return hookFail("invalid_amount", nil)
+	}
+	i, reason := readPI(api, ref)
+	switch {
+	case reason != "":
+		return hookFail(reason, nil)
+	case !sameCurrency(p.Currency, i.Currency):
+		return hookFail("currency_mismatch", nil)
+	case i.Status == statusCaptured && i.Received == p.Amount:
+		return hookOK(map[string]any{"status": i.Status, "captured_amount": i.Received})
+	case i.Status == statusCaptured:
+		return hookFail("already_captured", map[string]any{"status": i.Status, "captured_amount": i.Received})
+	case i.Status != statusHeld:
+		return hookFail("not_held", map[string]any{"status": i.Status})
+	case p.Amount > i.Capturable:
+		return hookFail("amount_exceeds_hold", map[string]any{"status": i.Status, "held_amount": i.Capturable})
+	}
+	_, status, ok := api.call("POST", "/v1/payment_intents/"+ref+"/capture", fmt.Sprintf("amount_to_capture=%d", p.Amount),
+		idemKey("ut-cap", ref, fmt.Sprint(p.Amount), p.EventID))
+	i, reason = readPI(api, ref)
+	switch {
+	case reason != "":
+		return hookFail(errOutcomeUnknown, nil)
+	case i.Status == statusCaptured:
+		return hookOK(map[string]any{"status": i.Status, "captured_amount": i.Received})
+	case i.Status == statusCanceled || i.Status == statusHeld && status >= 400 && !indeterminate(status, ok):
+		return hookFail(declineCaptureFailed, map[string]any{"status": i.Status})
+	}
+	return hookFail(errOutcomeUnknown, map[string]any{"status": i.Status})
+}
+
+// releaseAnswer gives a hold back to the customer. A PaymentIntent that is not
+// held is never touched; one already cancelled is a success.
+func releaseAnswer(api stripeAPI, p eventPayload) []byte {
+	ref := p.TransactionRef
+	if !validPIRef(ref) {
+		return hookFail("invalid_transaction_ref", nil)
+	}
+	i, reason := readPI(api, ref)
+	if reason != "" {
+		return hookFail(reason, nil)
+	}
+	switch i.Status {
+	case statusCanceled:
+		return hookOK(map[string]any{"status": i.Status})
+	case statusHeld:
+	default:
+		return hookFail("not_held", map[string]any{"status": i.Status})
+	}
+	api.call("POST", "/v1/payment_intents/"+ref+"/cancel", "", idemKey("ut-rel", ref, p.EventID))
+	i, reason = readPI(api, ref)
+	switch {
+	case reason != "":
+		return hookFail(errOutcomeUnknown, nil)
+	case i.Status == statusCanceled:
+		return hookOK(map[string]any{"status": i.Status})
+	}
+	return hookFail(errOutcomeUnknown, map[string]any{"status": i.Status})
+}
+
+// incrementAnswer raises a hold to p.Amount, the new TOTAL. A declined
+// increment leaves the old hold as it was (documented).
+func incrementAnswer(api stripeAPI, p eventPayload) []byte {
+	ref := p.TransactionRef
+	if !validPIRef(ref) {
+		return hookFail("invalid_transaction_ref", nil)
+	}
+	if p.Amount <= 0 {
+		return hookFail("invalid_amount", nil)
+	}
+	i, reason := readPI(api, ref)
+	switch {
+	case reason != "":
+		return hookFail(reason, nil)
+	case !sameCurrency(p.Currency, i.Currency):
+		return hookFail("currency_mismatch", nil)
+	case i.Status != statusHeld:
+		return hookFail("not_held", map[string]any{"status": i.Status})
+	case p.Amount == i.Capturable:
+		return hookOK(map[string]any{"status": i.Status, "held_amount": i.Capturable})
+	case p.Amount < i.Capturable:
+		return hookFail("invalid_amount", map[string]any{"held_amount": i.Capturable})
+	case !i.Card.Incremental:
+		return hookFail("increment_not_supported", map[string]any{"held_amount": i.Capturable})
+	}
+	body, status, ok := api.call("POST", "/v1/payment_intents/"+ref+"/increment_authorization", fmt.Sprintf("amount=%d", p.Amount),
+		idemKey("ut-inc", ref, fmt.Sprint(p.Amount), p.EventID))
+	i, reason = readPI(api, ref)
+	if reason != "" {
+		return hookFail(errOutcomeUnknown, nil)
+	}
+	state := map[string]any{"status": i.Status, "held_amount": i.Capturable}
+	switch {
+	case i.Status == statusHeld && i.Capturable == p.Amount:
+		return hookOK(state)
+	case status >= 400 && !indeterminate(status, ok):
+		return hookFail(apiReason(status, body), state)
+	}
+	return hookFail(errOutcomeUnknown, state)
+}
+
+// releaseHeldReversal undoes an approved leg that was only held: nothing was
+// captured, so there is nothing to refund. false = it was not a hold.
+func releaseHeldReversal(api stripeAPI, pi, eventID string) bool {
+	if !validPIRef(pi) {
+		return false
+	}
+	i, reason := readPI(api, pi)
+	if reason != "" || i.Status != statusHeld {
+		return false
+	}
+	api.call("POST", "/v1/payment_intents/"+pi+"/cancel", "", idemKey("ut-rel", pi, eventID))
+	i, reason = readPI(api, pi)
+	return reason == "" && i.Status == statusCanceled
+}
+
+// heldOutcome is the verdict for a hold once the card was authorised.
+func (c *terminalCharger) heldOutcome(pi string) outcome {
+	out := outcome{approved: true, authCode: pi}
+	if c.lastStatus == statusCaptured {
+		// A single-message card (Interac, eftpos): Stripe captured it at once
+		// (docs.stripe.com/terminal/features/refunds). It is paid, not held.
+		return out
+	}
+	out.held = true
+	info := piInfo{}
+	if c.inDetailBudget() {
+		if i, reason := readPI(c.api, pi); reason == "" {
+			info = i
+		}
+	}
+	out.captureBefore, out.captureBeforeEstimated = holdEnds(info)
+	return out
+}
+
+// detailBudget: nothing optional starts after this, so that reading a detail
+// can never cost the till an approval it is waiting for (host gate: 30 s).
+const detailBudget = 20 * time.Second
+
+func (c *terminalCharger) inDetailBudget() bool { return c.elapsed() < detailBudget }

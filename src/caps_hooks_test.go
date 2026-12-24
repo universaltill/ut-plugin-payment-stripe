@@ -25,9 +25,9 @@ func answerMap(t *testing.T, b []byte) map[string]any {
 // paid creates a PaymentIntent on the loopback and taps it.
 func paidPI(t *testing.T, w *capWire, capture string) {
 	t.Helper()
-	w.pis["pi_9"] = &capPI{ID: "pi_9", Status: "requires_capture", Capture: capture, Currency: "gbp", Amount: 1250, Charge: "ch_pi_9"}
+	w.pis["pi_9"] = &capPI{ID: "pi_9", Status: "requires_capture", Capture: capture, Currency: "gbp", Amount: 1250, Charge: "ch_pi_9", Created: 1_700_000_000}
 	if capture != "manual" {
-		w.pis["pi_9"].Status = "succeeded"
+		w.pis["pi_9"].Status, w.pis["pi_9"].Received = "succeeded", 1250
 	}
 }
 
@@ -328,73 +328,5 @@ func TestParseTipPercents(t *testing.T) {
 				t.Errorf("%q -> %v want %v", in, got, want)
 			}
 		}
-	}
-}
-
-// ---- capture / release of a held authorisation ---------------------------------
-
-func TestCaptureHookFullAndPartial(t *testing.T) {
-	w, api := hookWorld(t)
-	paidPI(t, w, "manual")
-	m := answerMap(t, captureAnswer(api, eventPayload{TransactionRef: "pi_9", Amount: 1000}, false))
-	if m["ok"] != true || m["status"] != "succeeded" {
-		t.Fatalf("%v", m)
-	}
-	req, _ := w.last("POST", "/capture")
-	if req.form.Get("amount_to_capture") != "1000" || req.idem != "ut-cap-pi_9-1000" {
-		t.Fatalf("%v idem=%s", req.form, req.idem)
-	}
-	paidPI(t, w, "manual")
-	captureAnswer(api, eventPayload{TransactionRef: "pi_9"}, false)
-	req, _ = w.last("POST", "/capture")
-	if req.form.Get("amount_to_capture") != "" || req.idem != "ut-cap-pi_9" {
-		t.Fatalf("full capture sends no amount: %v idem=%s", req.form, req.idem)
-	}
-}
-
-func TestCaptureHookRefusesNegativeAmountAndBadRef(t *testing.T) {
-	w, api := hookWorld(t)
-	if m := answerMap(t, captureAnswer(api, eventPayload{TransactionRef: "pi_9", Amount: -1}, false)); m["error"] != "invalid_amount" {
-		t.Fatalf("%v", m)
-	}
-	if m := answerMap(t, captureAnswer(api, eventPayload{TransactionRef: "x"}, false)); m["error"] != "invalid_transaction_ref" {
-		t.Fatalf("%v", m)
-	}
-	if len(w.reqs) != 0 {
-		t.Fatalf("calls made: %d", len(w.reqs))
-	}
-}
-
-func TestCaptureHookFailedCaptureIsReportedAsItIs(t *testing.T) {
-	w, api := hookWorld(t)
-	paidPI(t, w, "manual")
-	w.failCapture = true
-	m := answerMap(t, captureAnswer(api, eventPayload{TransactionRef: "pi_9"}, false))
-	if m["ok"] != false || m["status"] != "requires_capture" {
-		t.Fatalf("a failed capture must show the real state: %v", m)
-	}
-	if w.pis["pi_9"].Status != "requires_capture" {
-		t.Fatal("the hold must not be cancelled by a capture hook")
-	}
-}
-
-func TestReleaseHookCancelsAHold(t *testing.T) {
-	w, api := hookWorld(t)
-	paidPI(t, w, "manual")
-	m := answerMap(t, captureAnswer(api, eventPayload{TransactionRef: "pi_9"}, true))
-	if m["ok"] != true || m["status"] != "canceled" || w.pis["pi_9"].Status != "canceled" {
-		t.Fatalf("%v", m)
-	}
-}
-
-func TestReleaseHookNeverTouchesACapturedPayment(t *testing.T) {
-	w, api := hookWorld(t)
-	paidPI(t, w, "automatic") // succeeded
-	m := answerMap(t, captureAnswer(api, eventPayload{TransactionRef: "pi_9"}, true))
-	if m["ok"] != false || m["status"] != "succeeded" {
-		t.Fatalf("%v", m)
-	}
-	if w.count("POST", "/cancel") != 0 {
-		t.Fatal("release must check the state first and never cancel a captured payment")
 	}
 }
