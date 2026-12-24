@@ -1,7 +1,7 @@
 package main
 
-// Read/act hooks that need no core change and no plugin storage (card #8550
-// slices of epic #8546). Each answers one JSON object on stdout, exit 0:
+// Capability hooks without plugin storage (card #8550, epic #8546; the shapes
+// are in docs/stripe-capabilities.md). Each answers one JSON object on stdout, exit 0:
 // {"ok":true,...} or {"ok":false,"error":"<code>"}. Untagged, covered by
 // caps_hooks_test.go against capfake_test.go (loopback built from Stripe's
 // documented API; not a recording).

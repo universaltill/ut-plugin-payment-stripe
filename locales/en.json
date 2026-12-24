@@ -90,7 +90,7 @@
   "payment_stripe.connect.connecting": "Connecting Stripe...",
   "reports.eod.stripe_fee": "Stripe fees (card payments)",
   "payment_stripe.capabilities_preview.label": "Stripe extras preview (not switched on)",
-  "payment_stripe.capabilities_preview.help": "Off by default and hidden. Turns on manual capture, tip and cancel-button options and the receipt, display, dispute and tipping lookups. Not yet tested against real Stripe.",
+  "payment_stripe.capabilities_preview.help": "Off by default and hidden. Turns on card holds, tip and cancel-button options, card details on receipts, and the basket and questions on the reader. Not yet tested against real Stripe.",
   "payment_stripe.app_connect.label": "Connect Stripe from the till (not switched on)",
   "payment_stripe.app_connect.help": "Off by default and hidden. Shows the Connect your Stripe account card on Settings, Payments, Card readers. Not yet tested against the real Stripe App."
 }
