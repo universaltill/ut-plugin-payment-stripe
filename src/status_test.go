@@ -88,6 +88,30 @@ func TestStatusOfAPaymentOnRecord(t *testing.T) {
 	}
 }
 
+// A closed attempt keeps its reference: no search, which may lag behind.
+func TestStatusOfAnAttemptThatEnded(t *testing.T) {
+	kv := memKV{}
+	_ = putAttempt(kv, attemptEntry{ID: "att-1", Ref: "pi_1", Seq: 1, Done: true})
+	api := &oneStripe{answers: map[string]oneAnswer{getPI: {200, pi("pi_1", "canceled", 0, 0, "")}, searchPI: {200, `{"data":[]}`}}}
+	if got := askStatus(t, api, kv, eventPayload{Amount: 1250}); got["outcome"] != "cancelled" {
+		t.Errorf("%v", got)
+	}
+}
+
+func TestStatusCarriesTheCardLinesOnlyWithThePreview(t *testing.T) {
+	body := pi("pi_1", "succeeded", 1250, 0, `,"latest_charge":{"payment_method_details":{"card_present":{"brand":"visa","last4":"4242","receipt":{"dedicated_file_name":"A0000000031010"}}}}`)
+	for _, on := range []bool{false, true} {
+		kv := memKV{}
+		openAttempt(kv, "att-1")
+		api := &oneStripe{answers: map[string]oneAnswer{getPI: {200, body}}}
+		got := answerMap(t, statusAnswer(api, kv, &fakeClock{}, eventPayload{Kind: "authorize", AuthorizeRequestID: "att-1", Amount: 1250}, "", on))
+		text, _ := got["receipt_text"].(string)
+		if strings.Contains(text, "AID: A0000000031010") != on {
+			t.Errorf("preview %v: %v", on, got)
+		}
+	}
+}
+
 func TestStatusOfAHold(t *testing.T) {
 	for name, c := range map[string]struct {
 		body    string
@@ -134,6 +158,7 @@ func TestStatusFindsAPaymentThatIsNotOnRecord(t *testing.T) {
 		{"more pages", oneAnswer{200, `{"data":[` + hit("pi_1", "att-1") + `],"has_more":true}`}, "", "", "", "pending"},
 		{"no list", oneAnswer{200, `{}`}, "", "", "", "pending"},
 		{"search refused", oneAnswer{403, `{"error":{"type":"invalid_request_error"}}`}, "", "", "", "pending"},
+		{"search 5xx", oneAnswer{500, `{"data":[]}`}, "", "", "", "pending"},
 		{"search down", oneAnswer{-1, ""}, "", "", "", "pending"},
 		{"an id that cannot be asked for", oneAnswer{200, `{"data":[]}`}, "", "att-1' OR status:'succeeded", "", "pending"},
 		{"core has the reference", oneAnswer{-1, ""}, "", "", "pi_1", "approved"},
@@ -165,6 +190,7 @@ func TestStatusOfACaptureAndARelease(t *testing.T) {
 	}{
 		{"capture", "taken", oneAnswer{200, captured}, "pi_1", "approved"},
 		{"capture", "another amount taken", oneAnswer{200, strings.Replace(captured, "4200", "5000", 1)}, "pi_1", "pending"},
+		{"capture", "another currency", oneAnswer{200, strings.Replace(captured, "gbp", "eur", 1)}, "pi_1", "pending"},
 		{"capture", "the hold stands", oneAnswer{200, heldMeta}, "pi_1", "declined"},
 		{"capture", "the hold is gone", oneAnswer{200, gone}, "pi_1", "pending"},
 		{"capture", "no answer", oneAnswer{-1, ""}, "pi_1", "pending"},

@@ -391,7 +391,6 @@ func main() {
 
 	// What happened to a payment (status.go): read only, always exit 0.
 	if strings.HasSuffix(ev.Type, ".status") {
-		persistResult = false
 		statusMain(ev.Payload)
 	}
 

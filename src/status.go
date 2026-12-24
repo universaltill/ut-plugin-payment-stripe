@@ -100,7 +100,7 @@ func paymentVerdict(api stripeAPI, ref, requestID string, p eventPayload, slip b
 		return verdict(verdictCancelled, "")
 	case i.Status != statusCaptured && i.Status != statusHeld:
 		return verdict(verdictPending, "")
-	case p.Amount <= 0 || !sameCurrency(p.Currency, i.Currency):
+	case !sameCurrency(p.Currency, i.Currency):
 		return verdict(verdictPending, "payment_mismatch")
 	}
 	out := outcome{approved: true, authCode: ref}

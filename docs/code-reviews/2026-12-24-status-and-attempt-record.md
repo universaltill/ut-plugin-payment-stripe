@@ -44,7 +44,8 @@ than `pending`.
 
 `TestNoSimulatedSaleIsFreedAlthoughPaid`: 40,000 sales of up to six tries, 30 % of writes fail, answers are lost, in half of them calls are killed. None is freed although paid.
 
-MUTATIONS
+Mutations: 29. Seven survived the first run: four now have a test that fails on them, two were lines without effect and are removed, and one is
+held by the built-module test, which that run skipped. One did not compile; its rule has its own red test.
 
 Not checked: real Stripe, the real broker, the plugin inside a running till, two till processes.
 
