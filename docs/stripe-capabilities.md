@@ -1,6 +1,6 @@
 # Stripe capability matrix (ut-docs#8550, epic #8546)
 
-What Stripe offers for in-person payments, and what this plugin does with it (v1.15.0). Stripe pages read on
+What Stripe offers for in-person payments, and what this plugin does with it (v1.16.0). Stripe pages read on
 2026-12-24.
 
 - **Everything marked "dark" is off** until the hidden setting `stripe_capabilities_preview` is on. Off = the
@@ -19,6 +19,7 @@ What Stripe offers for in-person payments, and what this plugin does with it (v1
 | Refund, full, part, per leg | `.refund` | live | yes | terminal/features/refunds |
 | Readers: list and state | `.readers` | live | yes | api/terminal/readers |
 | What happened to a payment, capture or release | `.status` | live, also with the preview off | contract A | search, api/payment_intents/object |
+| The cashier's Cancel | `.cancel` | live | contract A (`.cancel`) | api/terminal/readers/cancel_action, api/payment_intents/cancel |
 | Tap to Pay on iPhone | `stripe_tap` through the till's broker | live | yes | (broker, not this plugin) |
 | Card lines on the printed receipt | `receipt_text` on the approve answer; `.receipt` `read` for a reprint | dark | yes, core prints `receipt_text` | terminal/features/receipts, api/charges/object |
 | Stripe's own email receipt | payload `email`, `.receipt` `send` | dark | no seam: core sends no customer address to a plugin | terminal/features/receipts |
@@ -40,7 +41,7 @@ What Stripe offers for in-person payments, and what this plugin does with it (v1
 
 | Capability | Why |
 |---|---|
-| Longer wait (`authorize_wait_seconds`) and `.cancel` | Changes the live payment (18 s to tap today). On a till with contract A, Pay again only asks `.status`: a payment that is still open at Stripe then keeps the sale locked, and New sale leaves that payment open. A tip screen needs it: **do this before tips go live.** |
+| Longer wait (`authorize_wait_seconds`) | Changes the live payment (18 s to tap today). A tip screen needs it: **do this before tips go live.** |
 | Extended holds | Limited to some merchant categories (terminal/features/extended-authorizations). |
 | Tips written on the paper receipt (overcapture) | United States only, some categories (terminal/features/collecting-tips/on-receipt). |
 | Offline card payments | Not possible with server-driven readers (terminal/payments/collect-card-payment). |

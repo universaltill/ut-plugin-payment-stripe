@@ -375,7 +375,7 @@ func TestAnUnreadableFallbackBlobIsAnError(t *testing.T) {
 		if name == oldFallbackBlob {
 			kv.raw = memKV{} // the old blob is read only when storage has nothing
 		}
-		blobs.failGet = true
+		blobs.failGet = name + attemptsKey
 		if _, err := kv.lookup(attemptsKey); err == nil {
 			t.Errorf("%s: no error", name)
 		}

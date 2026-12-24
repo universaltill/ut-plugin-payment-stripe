@@ -187,3 +187,39 @@ func TestTheBuiltPluginTakesACancel(t *testing.T) {
 }
 
 var _ = errors.New
+
+// Cancelled at Stripe by someone else while the customer is at the reader: the
+// till's word for it is "cancelled".
+func TestAPaymentCancelledDuringThePollSaysCancelled(t *testing.T) {
+	clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	f := newFakeStripe(clk)
+	c := newCharger(f, memKV{}, "att-1")
+	c.start = clk.t
+	polls := 0
+	c.api = hookStripe{f, func(method, path string) {
+		if method == "GET" && strings.HasPrefix(path, "/v1/payment_intents/") {
+			if polls++; polls == 3 {
+				for _, p := range f.pis {
+					p.status = "canceled"
+				}
+			}
+		}
+	}}
+	if out := c.run(); out.reason != declineCancelled || !out.notCharged {
+		t.Errorf("%+v", out)
+	}
+}
+
+func TestTheBuiltPluginPutsTheShopIDOnThePayment(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds the module")
+	}
+	h := newWasmHost(t)
+	h.settings = map[string]string{"stripe_secret_key": "sk_live_x"}
+	rec := &formStripe{}
+	h.charges = rec
+	h.send("att-1", "payment.stripe.authorize", map[string]any{"amount": 1250, "currency": "GBP", "reader_id": "tmr_1", "store_id": "store-7"})
+	if !strings.Contains(rec.form, "metadata[ut_store]=store-7") {
+		t.Errorf("%q", rec.form)
+	}
+}

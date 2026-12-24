@@ -26,6 +26,7 @@ func TestNotChargedOnlyWhenStripeConfirmedIt(t *testing.T) {
 		{"no answer to the create", map[string]oneAnswer{"POST /v1/payment_intents": {-1, ""}}, memKV{}, false, "network_error", false},
 		{"no answer from the reader, cancelled", map[string]oneAnswer{"POST /v1/payment_intents": {200, `{"id":"pi_1"}`}, "POST /v1/terminal": {-1, ""}, "POST /v1/payment_intents/pi_1/cancel": cancelled}, memKV{}, false, "network_error", false},
 		{"not known", map[string]oneAnswer{"POST /v1/payment_intents": {200, `{"id":"pi_1"}`}, "POST /v1/terminal": {500, "{}"}, "POST": {500, "{}"}}, memKV{}, false, "outcome_unknown", false},
+		{"no answer from the reader check", map[string]oneAnswer{getReader: {-1, ""}}, memKV{}, false, "network_error", false},
 		{"record unreadable", map[string]oneAnswer{"POST /v1/payment_intents": {401, "{}"}}, unreadableKV{memKV{}}, false, "invalid_secret_key", false},
 		{"earlier try cancelled, then refused", map[string]oneAnswer{getPI: {200, `{"status":"canceled"}`}, "POST /v1/payment_intents": {401, "{}"}}, memKV{}, true, "invalid_secret_key", true},
 	} {
@@ -35,6 +36,9 @@ func TestNotChargedOnlyWhenStripeConfirmedIt(t *testing.T) {
 		}
 		api := &oneStripe{answers: c.answers}
 		ch := terminalCharger{api: api, clk: clk, kv: c.kv, sk: "sk_live_x", currency: "gbp", readerID: "tmr_1", requestID: "att-1", amount: 1250, start: clk.t}
+		if strings.HasPrefix(c.name, "no answer from the reader check") {
+			ch.hostMode = "live"
+		}
 		out := ch.run()
 		if out.reason != c.reason || out.notCharged != c.not {
 			t.Errorf("%s: %+v", c.name, out)

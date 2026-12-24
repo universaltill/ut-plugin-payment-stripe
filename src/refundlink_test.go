@@ -53,7 +53,7 @@ type fakeBlobs struct {
 	m        map[string][]byte
 	quota    int
 	deny     bool
-	failGet  bool // get answers a host error other than "not granted"
+	failGet  string // get of this name answers a host error other than "not granted"
 	denyDel  bool
 	denyList bool
 	writes   int
@@ -66,7 +66,7 @@ func (f *fakeBlobs) get(name string) ([]byte, bool, error) {
 	if f.deny {
 		return nil, false, fmt.Errorf("blob: -2: %w", errBlobDenied)
 	}
-	if f.failGet {
+	if f.failGet == name {
 		return nil, false, fmt.Errorf("blob: -3")
 	}
 	if !blobNameRe.MatchString(name) {

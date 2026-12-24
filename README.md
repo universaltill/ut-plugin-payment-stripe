@@ -168,10 +168,43 @@ preview switch off. Tap to Pay keeps the cloud's own lookup. It answers `pending
 record cannot be read, when the till sends no request id, and when two payments went
 through for one request (`paid_twice`: check the Dashboard and refund one).
 
-**Release condition.** No till may ask `.status` before Pay again, until this
-plugin has a `.cancel` hook, or the till falls back to `.authorize` after
-`pending`. Otherwise a payment still open at Stripe keeps the sale locked and nothing
-cancels it (review of PR 31, M3).
+**Release condition (v1.15.0).** No till may ask `.status` before Pay again until
+this plugin has a `.cancel` hook, or the till falls back to `.authorize` after `pending`.
+Met since v1.16.0 for shops with their own key. For shops connected through the Stripe
+App it is still open: the till sends no app token with `.cancel` yet, so a cancel after
+the payment call has ended reaches Stripe only through the next `.authorize`.
+
+### Cancel: `payment.stripe.cancel` (v1.16.0)
+
+The cashier's Cancel on the waiting screen, and (on a till with the outcome lookup) New
+sale or Pay again for a payment that is still open. The plugin only asks; the answer to
+the payment comes from the running payment call or from `.status`.
+
+- It cancels only the payment of that request: the PaymentIntent on record, and the
+  reader's prompt only while the reader shows that very payment.
+- It writes the cancel down first. A payment call that is still running then never sends
+  its payment to the reader, and stops it at the next look (about one second). A tap
+  that already went through stays paid. A later Pay is a new try and is not affected.
+- The same cancel may come more than once; that is not an error.
+- The payment then declines with `cancelled` (until v1.15.0: `canceled`, which the till
+  does not list).
+- On till v0.45.0 the Cancel button now does something: it used to say the plugin has
+  no cancel.
+
+### `not_charged` on a decline (v1.16.0)
+
+A declined payment carries `"not_charged": true` when Stripe confirmed that no try of
+that request took money: every earlier try is cancelled, and this one was cancelled,
+refused or never created. It is never sent with `network_error` or `outcome_unknown`,
+and not when the record of earlier tries cannot be read.
+
+### Shop id on the payment (v1.16.0)
+
+When the till sends `store_id` with the payment (no till does yet; the name is a
+proposal), the PaymentIntent gets `metadata[ut_store]`, so payments of two shops on one
+Stripe account can be told apart. Only an id of letters, digits, `-` and `_`, at most 64
+characters, is used; anything else is left out. Stripe allows 50 keys and 500 characters
+per value, and does not show metadata to customers (docs.stripe.com/metadata).
 
 ## Reader per call and reader state (v1.9.0, ut-docs#6566)
 
