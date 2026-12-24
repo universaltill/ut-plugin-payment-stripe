@@ -133,32 +133,59 @@ type stripeError struct {
 
 func (e stripeError) present() bool { return e.Code != "" || e.Type != "" || e.Message != "" }
 
+// run makes the charge. Any refusal but outcome_unknown is certain, so it also
+// closes the attempt.
 func (c *terminalCharger) run() outcome {
-	// -1. Host mode guard (ADR-0260 s5): a read-only GET of the reader; a
+	if out, done := c.settleEarlier(); done {
+		return out
+	}
+	return c.closed(c.charge())
+}
+
+// settleEarlier looks up the payment an earlier try of this request left open,
+// before anything else is asked or refused. done: out is the answer (paid, not
+// known, or settled too late to start again). A late tap that went through is
+// this sale's payment.
+func (c *terminalCharger) settleEarlier() (out outcome, done bool) {
+	rec, _ := findAttempt(c.kv, c.requestID)
+	if !rec.open() {
+		return outcome{}, false
+	}
+	if rec.Reader != "" {
+		defer func(id string) { c.readerID = id }(c.readerID)
+		c.readerID = rec.Reader
+	}
+	switch c.settle(rec.Ref, true, c.readerID != "") {
+	case piPaid:
+		return c.closed(c.paid(rec.Ref)), true
+	case piCancelled:
+		out = c.closed(refused("previous_attempt_settled"))
+		return out, c.elapsed() > retryStartBudget
+	}
+	return refused(errOutcomeUnknown), true
+}
+
+// closed marks the attempt as done when out is a certain refusal. The next try
+// then starts a new payment under a new key.
+func (c *terminalCharger) closed(out outcome) outcome {
+	if rec, _ := findAttempt(c.kv, c.requestID); rec.open() && !out.approved && out.reason != errOutcomeUnknown {
+		rec.Done = true
+		rec.Seq++
+		putAttempt(c.kv, rec)
+	}
+	return out
+}
+
+func (c *terminalCharger) charge() outcome {
+	// 0. Host mode guard (ADR-0260 s5): a read-only GET of the reader; a
 	// livemode that differs from the host mode refuses BEFORE any payment call.
 	if c.hostMode != "" {
 		if reason := c.checkReaderMode(); reason != "" {
 			return refused(reason)
 		}
 	}
-	// 0. A retry of the same tender: settle the earlier PaymentIntent
-	// first. A late tap that went through is this sale's payment.
-	rec, found := findAttempt(c.kv, c.requestID)
-	if found && rec.Ref != "" {
-		switch c.settle(rec.Ref, true, true) {
-		case piPaid:
-			return c.paid(rec.Ref)
-		case piCancelled:
-			rec = attemptEntry{ID: c.requestID, Seq: rec.Seq + 1}
-			putAttempt(c.kv, rec)
-			if c.elapsed() > retryStartBudget {
-				return refused("previous_attempt_settled")
-			}
-		default:
-			return refused("outcome_unknown")
-		}
-	}
-	rec.ID = c.requestID
+	rec, _ := findAttempt(c.kv, c.requestID)
+	rec = attemptEntry{ID: c.requestID, Seq: rec.Seq}
 
 	// 1. Create a card_present PaymentIntent (auto-captured on success).
 	idem := ""
@@ -202,7 +229,7 @@ func (c *terminalCharger) run() outcome {
 		putAttempt(c.kv, attemptEntry{ID: c.requestID, Seq: rec.Seq + 1})
 		return refused(firstNonEmpty(pi.Error.Code, "create_failed"))
 	}
-	rec.Ref = pi.ID
+	rec.Ref, rec.Reader = pi.ID, c.readerID
 	rec.At = c.clk.now().Unix()
 	putAttempt(c.kv, rec)
 

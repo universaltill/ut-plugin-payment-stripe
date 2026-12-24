@@ -67,6 +67,12 @@ func blobGetOpen(nPtr, nLen uint32) int32
 //go:wasmimport ut blob_read
 func blobRead(h int32, dstPtr, dstCap uint32) int32
 
+//go:wasmimport ut blob_delete
+func blobDelete(nPtr, nLen uint32) int32
+
+//go:wasmimport ut blob_list
+func blobList(dstPtr, dstCap uint32) int32
+
 const apiBase = "https://api.stripe.com"
 
 func ptrOf(b []byte) (uint32, uint32) {
@@ -152,6 +158,40 @@ type hostBlobs struct{}
 
 const maxBlobRead = 1 << 20
 
+func (hostBlobs) list() ([]string, error) {
+	buf := make([]byte, 64<<10)
+	for {
+		bp, bc := ptrOf(buf)
+		n := blobList(bp, bc)
+		if n < 0 || n > maxBlobRead {
+			return nil, fmt.Errorf("blob_list: host code %d", n)
+		}
+		if int(n) > len(buf) {
+			buf = make([]byte, n)
+			continue
+		}
+		var ents []struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(buf[:n], &ents); err != nil {
+			return nil, err
+		}
+		names := make([]string, 0, len(ents))
+		for _, e := range ents {
+			names = append(names, e.Name)
+		}
+		return names, nil
+	}
+}
+
+func (hostBlobs) del(name string) error {
+	np, nl := ptrOf([]byte(name))
+	if rc := blobDelete(np, nl); rc != 0 && rc != -1 {
+		return fmt.Errorf("blob_delete %q: host code %d", name, rc)
+	}
+	return nil
+}
+
 func (hostBlobs) put(name string, b []byte) error {
 	np, nl := ptrOf([]byte(name))
 	h := blobPutOpen(np, nl)
@@ -198,8 +238,9 @@ func (hostBlobs) get(name string) ([]byte, bool, error) {
 }
 
 var (
-	pluginKV    kvStore = overflowKV{raw: hostStorage{}, blobs: hostBlobs{}}
-	pluginLinks         = linkStore{blobs: hostBlobs{}}
+	pluginKV      kvStore = overflowKV{raw: hostStorage{}, blobs: hostBlobs{}}
+	pluginLinks           = linkStore{blobs: hostBlobs{}}
+	pluginRefunds         = refundBook{kv: pluginKV, blobs: hostBlobs{}}
 )
 
 // persistResult is false for refund and settle events: only an authorize
@@ -207,7 +248,8 @@ var (
 var (
 	persistResult = true
 	curEventID    string
-	refundEventID string // set for a .refund event (refundopen.go refundDecline)
+	chargeEventID string // set for an .authorize event until its earlier try is settled (attempts.go chargeDecline)
+	refundEventID string // set for a .refund event (refundopen.go decline)
 )
 
 // stripeCall performs one Stripe API request and returns the decoded response
@@ -275,8 +317,11 @@ func approveOutcome(amount int64, currency string, out outcome) {
 }
 
 func decline(amount int64, currency, reason string) {
+	if chargeEventID != "" {
+		reason = chargeDecline(pluginKV, chargeEventID, reason)
+	}
 	if refundEventID != "" {
-		reason = refundDecline(pluginKV, refundEventID, reason)
+		reason = pluginRefunds.decline(refundEventID, reason)
 	}
 	fields := declineFields(amount, currency, reason)
 	if persistResult {
@@ -308,6 +353,9 @@ func main() {
 	curEventID = ev.ID
 	if strings.HasSuffix(ev.Type, ".refund") {
 		refundEventID = ev.ID
+	}
+	if strings.HasSuffix(ev.Type, ".authorize") {
+		chargeEventID = ev.ID
 	}
 
 	// The Connect Stripe panel (slot payments.providers): view + action asks.
@@ -369,31 +417,39 @@ func main() {
 	savedCurrency := setting("currency")
 	shop := shopContext()
 	currency, currencyDecline := resolveCurrency(savedCurrency, ev.Payload.Currency, shop)
+	// Reader (ut-docs#6566): the till's per-call reader_id wins; a missing one
+	// falls back to the setting. A malformed one declines, no fallback.
+	readerID, readerDecline := chooseReader(ev.Payload.ReaderID, setting("stripe_reader_id"))
+	c := &terminalCharger{
+		api: hostStripe{sk: sk}, clk: realClock{}, kv: pluginKV,
+		sk: sk, currency: currency, readerID: readerID, hostMode: hostMode,
+		requestID: ev.ID, amount: amount, start: start,
+	}
+	// Dark gate (darkgate.go): legacy options while the preview is off.
+	opts := capsOptions(setting, ev.Payload)
+	applyCaps(c, opts)
+	finish := func(out outcome) {
+		if out.approved {
+			out.tip = reportedTip(out, opts)
+			approveOutcome(amount, firstNonEmpty(currency, declinedCurrency(savedCurrency, ev.Payload.Currency, shop)), out)
+		}
+		decline(amount, currency, out.reason)
+	}
+	// Pay again: the earlier payment comes before every refusal below.
+	out, done := c.settleEarlier()
+	chargeEventID = "" // settled, or out says that it is not known
+	if done {
+		finish(out)
+	}
 	if currencyDecline != "" {
 		decline(amount, declinedCurrency(savedCurrency, ev.Payload.Currency, shop), currencyDecline)
 	}
 
-	// Reader (ut-docs#6566): the till's per-call reader_id wins; a missing one
-	// falls back to the setting. A malformed one declines, no fallback.
-	readerID, readerDecline := chooseReader(ev.Payload.ReaderID, setting("stripe_reader_id"))
 	if readerDecline != "" {
 		decline(amount, "", readerDecline)
 	}
 	if route(readerID) == routeTerminal {
-		c := &terminalCharger{
-			api: hostStripe{sk: sk}, clk: realClock{}, kv: pluginKV,
-			sk: sk, currency: currency, readerID: readerID, hostMode: hostMode,
-			requestID: ev.ID, amount: amount, start: start,
-		}
-		// Dark gate (darkgate.go): legacy options while the preview is off.
-		opts := capsOptions(setting, ev.Payload)
-		applyCaps(c, opts)
-		if out := c.run(); out.approved {
-			out.tip = reportedTip(out, opts)
-			approveOutcome(amount, currency, out)
-		} else {
-			decline(amount, currency, out.reason)
-		}
+		finish(c.run())
 	}
 	// No reader id: decline no_reader_chosen, unless the explicit test-card
 	// setting is on with a test key (noreader.go).

@@ -24,6 +24,7 @@ type ledgerStripe struct {
 	script []string
 	status map[string]int // stored HTTP status per key
 	made   []map[string]any
+	gets   int
 	getErr int // HTTP status of GET /v1/refunds (0 = works, -1 = no answer)
 	posts  int
 	n      int
@@ -35,6 +36,7 @@ func newLedger(captured map[string]int64) *ledgerStripe {
 
 func (l *ledgerStripe) call(method, path, form, idemKey string) ([]byte, int, bool) {
 	if method == "GET" { // docs.stripe.com/api/refunds/list
+		l.gets++
 		if l.getErr < 0 {
 			return nil, 0, false
 		}
@@ -81,13 +83,13 @@ func (l *ledgerStripe) call(method, path, form, idemKey string) ([]byte, int, bo
 		left := l.captured[pi] - l.refunded[pi]
 		switch {
 		case left == 0:
-			body = []byte(`{"error":{"code":"charge_already_refunded"}}`)
+			body, status = []byte(`{"error":{"code":"charge_already_refunded"}}`), 400
 		case amt > left:
-			body = []byte(`{"error":{"code":"amount_too_large"}}`)
+			body, status = []byte(`{"error":{"code":"amount_too_large"}}`), 400
 		default:
 			l.refunded[pi] += amt
 			l.n++
-			row := map[string]any{"id": "re_" + strconv.Itoa(l.n), "status": "succeeded", "amount": amt, "payment_intent": pi,
+			row := map[string]any{"id": "re_" + strconv.Itoa(l.n), "status": "succeeded", "amount": amt, "payment_intent": pi, "created": nowFn().Unix(),
 				"metadata": map[string]string{"ut_refund_key": q.Get("metadata[ut_refund_key]")}}
 			l.made = append(l.made, row)
 			body, _ = json.Marshal(row)
@@ -108,6 +110,17 @@ func (l *ledgerStripe) call(method, path, form, idemKey string) ([]byte, int, bo
 	}
 	return body, status, true
 }
+
+// oldRefund puts a refund on pi that carries no mark of ours: made in the
+// Dashboard, or by a version before v1.14.1.
+func (l *ledgerStripe) oldRefund(pi string, amount, created int64) {
+	l.n++
+	l.refunded[pi] += amount
+	l.made = append(l.made, map[string]any{"id": "re_old" + strconv.Itoa(l.n), "status": "succeeded", "amount": amount,
+		"payment_intent": pi, "created": created, "metadata": map[string]string{}})
+}
+
+func newBook() refundBook { return refundBook{kv: memKV{}, blobs: newFakeBlobs()} }
 
 func refundEvent(amount int64, legs ...origPayment) eventPayload {
 	return eventPayload{Amount: amount, OriginalSaleID: "sale-1", OriginalPayments: legs}

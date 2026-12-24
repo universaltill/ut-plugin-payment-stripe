@@ -23,11 +23,11 @@ func stripeTooLarge(code string) bool {
 // when the money may have moved. idem is the Idempotency-Key ("" = none): the
 // till re-sends the same event id when the cashier retries a refund whose reply
 // was lost, and Stripe then replays the first answer instead of refunding again
-// (ut-docs#6598). earlier: such a try may have gone through, so Stripe's list
-// is read before anything is sent (refundopen.go).
-func refundOne(api stripeAPI, pi string, amount int64, idem string, earlier bool) (refID string, done, tooLarge bool, reason string) {
-	if earlier {
-		r, found, reason := findRefund(api, pi, amount, idem)
+// (ut-docs#6598). When t says an earlier try may have gone through, Stripe's
+// list is read before anything is sent (refundopen.go).
+func refundOne(api stripeAPI, pi string, amount int64, idem string, t refundTry) (refID string, done, tooLarge bool, reason string) {
+	if t.mustLook() || len(t.others) > 0 {
+		r, found, reason := findRefund(api, pi, amount, idem, t)
 		if found {
 			reason = refundVerdict(r.Status)
 			return r.ID, reason == "", false, reason
@@ -58,8 +58,11 @@ func refundOne(api stripeAPI, pi string, amount int64, idem string, earlier bool
 	switch {
 	case rf.Error.Type == "idempotency_error": // this key already made a request
 		return "", false, false, errOutcomeUnknown
-	case rf.Error.Code != "" || rf.Error.Type != "" || status >= 400:
-		return "", false, stripeTooLarge(rf.Error.Code), firstNonEmpty(rf.Error.Code, "refund_failed")
+	case status >= 400 && status < 500 && (rf.Error.Code != "" || rf.Error.Type != ""): // Stripe's own refusal
+		logf("stripe: refund on %s refused: %d %s", maskRef(pi), status, scrubRefs(firstNonEmpty(rf.Error.Code, rf.Error.Type)))
+		return "", false, stripeTooLarge(rf.Error.Code), declineRefundDenied
+	case status != 200 || rf.Error.Code != "" || rf.Error.Type != "": // not an answer of Stripe
+		return "", false, false, errOutcomeUnknown
 	}
 	reason = refundVerdict(rf.Status)
 	return rf.ID, reason == "", false, reason
@@ -79,25 +82,25 @@ func legacyRefundKey(eventID, pi string) string {
 // It never guesses a charge: no reference means unknown_original_payment.
 // With a per-leg refund_amount (ut-docs#6603) it hands over to refundLegs.
 func refundSale(api stripeAPI, kv kvStore, links linkStore, p eventPayload) (refID, decline string) {
-	return guardRefund(kv, p.EventID, func(earlier bool) (string, string) {
+	return refundBook{kv: kv, blobs: links.blobs}.run(newOpenRefund(p), func(t refundTry) (string, string) {
 		if perLegMode(p) {
-			return refundLegs(api, p, earlier)
+			return refundLegs(api, p, t)
 		}
-		return refundWhole(api, kv, links, p, earlier)
+		return refundWhole(api, kv, links, p, t)
 	})
 }
 
-func refundWhole(api stripeAPI, kv kvStore, links linkStore, p eventPayload, earlier bool) (refID, decline string) {
+func refundWhole(api stripeAPI, kv kvStore, links linkStore, p eventPayload, t refundTry) (refID, decline string) {
 	refs := refundRefs(kv, links, p, "sale_pi:")
 	if len(refs) == 0 {
-		if earlier {
+		if t.earlier {
 			return "", errOutcomeUnknown
 		}
 		return "", declineUnknownOriginal
 	}
-	last := "refund_failed"
+	last := declineRefundDenied
 	for _, pi := range refs {
-		id, done, tooLarge, reason := refundOne(api, pi, p.Amount, legacyRefundKey(p.EventID, pi), earlier)
+		id, done, tooLarge, reason := refundOne(api, pi, p.Amount, legacyRefundKey(p.EventID, pi), t)
 		if done {
 			logf("stripe: REFUNDED %d on %s (%s)", p.Amount, maskRef(pi), maskRef(id))
 			return id, ""

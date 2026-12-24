@@ -19,6 +19,26 @@ type attemptEntry struct {
 	Ref string `json:"ref"`           // provider reference (PaymentIntent / client_transaction_id)
 	Seq int    `json:"seq,omitempty"` // provider-side attempt counter for this id
 	At  int64  `json:"at,omitempty"`  // unix seconds the provider request started
+	// Reader the payment was sent to: a retry on another reader must stop the
+	// prompt on this one. "" before v1.14.2.
+	Reader string `json:"reader,omitempty"`
+	Done   bool   `json:"done,omitempty"` // Ref ended for certain without a payment
+}
+
+// open: Ref may have taken money, so it must be looked up first.
+func (e attemptEntry) open() bool { return e.Ref != "" && !e.Done }
+
+// chargeDecline words a refusal of charge id given before its earlier try was
+// looked up: while that one is open, the card may have paid, and the till frees
+// the sale for cash on every other code. Both charge paths (reader, Tap to Pay).
+func chargeDecline(kv kvStore, id, reason string) string {
+	if e, _ := findAttempt(kv, id); e.open() {
+		return errOutcomeUnknown
+	}
+	if e, had := findTapAttempt(kv, id); had && e.State != "declined" {
+		return errOutcomeUnknown
+	}
+	return reason
 }
 
 func loadAttempts(kv kvStore) []attemptEntry {

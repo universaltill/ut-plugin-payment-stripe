@@ -1,73 +1,385 @@
 package main
 
-// Refunds whose result is not known. The till unlocks a sale on every decline
+// Refunds whose result is not known. Till v0.45.0 unlocks a sale on every decline
 // code but refund_outcome_unknown, outcome_unknown and refund_partial, and the
 // next try then has a new id, which is a second refund. So:
 //   - a lost answer, a 5xx, a 409, a 429 or an unreadable answer is
 //     outcome_unknown;
 //   - the refund's id is written down BEFORE anything is sent and stays there
-//     until the result is certain;
+//     until the result is certain; without that record nothing is sent;
 //   - while it stands, the next try of that id first reads Stripe's list of
 //     refunds and sends nothing when that cannot be read
 //     (docs.stripe.com/error-low-level: "Retrieve the relevant object"), and no
-//     refusal from elsewhere (key revoked, till not connected) closes it.
+//     refusal from elsewhere (key revoked, till not connected) closes it;
+//   - a refund with a NEW id on the same payment (the till was restarted, or a
+//     manager closed the old one) first settles the open one: money that did go
+//     out is this refund, once; else it is paid now.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"slices"
+	"strconv"
+	"strings"
 )
+
+// The till's list of refusals (ut-docs payment-provider-contract.md "Refund:
+// which answers are a refusal"); refundDenied: Stripe refused it for good,
+// refundNotSent: nothing was sent.
+const (
+	declineRefundDenied  = "refund_denied"
+	declineRefundNotSent = "refund_not_sent"
+)
+
+// refundCodes are the only codes a refund may leave the plugin with.
+var refundCodes = map[string]bool{
+	declineRefundDenied: true, declineRefundNotSent: true, declineRefundPartial: true, errOutcomeUnknown: true,
+	"no_secret_key": true, declineInvalidKey: true, declineInvalidHostCredential: true,
+	declineUnknownOriginal: true, declineTooManyLegs: true, declineInvalidRefundAmount: true,
+}
 
 const (
-	openRefundsKey = "refunds_open" // one bounded key: a list of refund ids
-	maxOpenRefunds = 64
+	openRefundsKey = "refunds_open"       // v1.14.1: one list in storage; only read and emptied now
+	openRefundBlob = "refund-open-"       // + hash of the refund id: an openRefund
+	marksSinceBlob = "refund-marks-since" // when this version made its first refund
+
+	// An unmarked refund is only ours when an older version of the plugin made
+	// it: before this version's first refund, give or take clockSlack between
+	// the till's clock and Stripe's, and not longer than oldTryWindow before
+	// this refund was first tried.
+	clockSlack   = 24 * 3600
+	oldTryWindow = 3 * 24 * 3600
+
+	// A younger open refund may still be on its way: its record stays.
+	inFlight = 10 * 60
 )
 
-func loadOpenRefunds(kv kvStore) []string {
-	var ids []string
-	_ = json.Unmarshal([]byte(kv.get(openRefundsKey)), &ids)
-	return ids
+// openRefund is the record of one refund that is not settled.
+type openRefund struct {
+	ID  string   `json:"id"`
+	At  int64    `json:"at"`            // first tried
+	PIs []string `json:"pis,omitempty"` // empty: not known
+	// Broker refunds: Stripe's list cannot be read there, so the total that was
+	// refunded before (nil: not readable) is compared with the total now.
+	Broker bool   `json:"broker,omitempty"`
+	Amount int64  `json:"amount,omitempty"`
+	Before *int64 `json:"before,omitempty"`
+	Sent   bool   `json:"sent,omitempty"` // the request may have left the till
+	// Taken: Stripe refund id (or takenAll) -> id of the later refund it was
+	// counted as. The record then stays, so that it is never counted twice.
+	Taken map[string]string `json:"taken,omitempty"`
+	// Settled: the result is certain. Written before the record is deleted, so
+	// that one that cannot be deleted is not taken for an open refund.
+	Settled bool `json:"settled,omitempty"`
+
+	blob string // set, without an ID, for a record that cannot be read
 }
 
-func refundIsOpen(kv kvStore, id string) bool {
-	return id != "" && slices.Contains(loadOpenRefunds(kv), id)
+const takenAll = "*"
+
+// refundBook records open refunds. Each has its own blob: blob_commit is
+// atomic, so two refunds at once cannot lose each other's record, and a blob
+// can be deleted, which a storage key cannot (universal-till wasm_blob.go).
+type refundBook struct {
+	kv    kvStore // only for the list v1.14.1 left
+	blobs blobStore
 }
 
-// setRefundOpen adds or removes id. A write that fails does not stop a refund:
-// the same id still has the same Idempotency-Key at Stripe.
-func setRefundOpen(kv kvStore, id string, open bool) {
-	ids := loadOpenRefunds(kv)
-	if id == "" || slices.Contains(ids, id) == open {
+// refundTry is what is known when a refund starts.
+type refundTry struct {
+	rec        openRefund
+	book       refundBook
+	earlier    bool         // a try of the same id may have moved the money already
+	marksSince int64        // 0: do not look for unmarked refunds
+	others     []openRefund // not settled, on the same payment as far as known
+}
+
+// mustLook: this very id may have moved money, so only Stripe's list can say
+// that it did not.
+func (t refundTry) mustLook() bool {
+	return t.earlier || t.marksSince > 0 && t.rec.At-oldTryWindow <= t.marksSince+clockSlack
+}
+
+// maybeOurs: r carries no mark, and an older version may have made it for this
+// refund.
+func (t refundTry) maybeOurs(r refundRow, amount int64) bool {
+	return t.marksSince > 0 && r.Metadata[refundMetaKey] == "" && r.Amount == amount &&
+		r.Created <= t.marksSince+clockSlack && r.Created >= t.rec.At-oldTryWindow
+}
+
+// madeBy returns the refund id in r's mark when r was made for the open refund
+// o, else "". A record that cannot be read is known by its blob name.
+func madeBy(r refundRow, o openRefund, pi string) string {
+	id, ok := strings.CutPrefix(r.Metadata[refundMetaKey], "ut-refund-")
+	if !ok {
+		return ""
+	}
+	if s, leg := strings.CutSuffix(id, "-"+pi+"-"+strconv.FormatInt(r.Amount, 10)); leg {
+		id = s
+	} else if id, ok = strings.CutSuffix(id, "-"+pi); !ok {
+		return ""
+	}
+	if id == o.ID || o.blob != "" && openBlobName(id) == o.blob {
+		return id
+	}
+	return ""
+}
+
+// take counts what (a refund of o) as this refund. It is written down before
+// the till hears it.
+func (t refundTry) take(o openRefund, what string) bool {
+	if o.Taken[what] == t.rec.ID {
+		return true
+	}
+	if o.Taken == nil {
+		o.Taken = map[string]string{}
+	}
+	o.Taken[what] = t.rec.ID
+	if err := t.book.write(o); err != nil {
+		logf("stripe: cannot write down that an open refund is settled (%v)", err)
+		return false
+	}
+	return true
+}
+
+func (o openRefund) free(what, id string) bool { return o.Taken[what] == "" || o.Taken[what] == id }
+
+func openBlobName(id string) string {
+	h := sha256.Sum256([]byte(id))
+	return openRefundBlob + hex.EncodeToString(h[:20])
+}
+
+var (
+	errNoBlobs = errors.New("no blob store")
+	errDamaged = errors.New("damaged record")
+)
+
+func (b refundBook) read(name string) (o openRefund, found bool, err error) {
+	if b.blobs == nil {
+		return o, false, nil // writing then fails, so nothing is sent
+	}
+	raw, found, err := b.blobs.get(name)
+	if err != nil || !found {
+		return o, false, err
+	}
+	if json.Unmarshal(raw, &o) != nil {
+		return openRefund{}, false, errDamaged
+	}
+	return o, true, nil
+}
+
+func (b refundBook) write(o openRefund) error {
+	if b.blobs == nil {
+		return errNoBlobs
+	}
+	raw, err := json.Marshal(o)
+	if err != nil {
+		return err
+	}
+	return b.blobs.put(openBlobName(o.ID), raw)
+}
+
+// oldList is v1.14.1's list: in storage, and in the fallback blob when storage
+// refused a write (host.go overflowKV); either can be the newer one.
+// errDamaged: any id may have been in it.
+func (b refundBook) oldList() (ids []string, err error) {
+	raws := []string{b.kv.get(openRefundsKey)}
+	if b.blobs != nil {
+		raw, _, err := b.blobs.get(oldFallbackBlob + openRefundsKey)
+		if err != nil {
+			return nil, err
+		}
+		raws = append(raws, string(raw))
+	}
+	for _, raw := range raws {
+		var some []string
+		if raw == "" {
+			continue
+		}
+		if err := json.Unmarshal([]byte(raw), &some); err != nil {
+			return nil, errDamaged
+		}
+		ids = append(ids, some...)
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids), nil
+}
+
+func (b refundBook) dropFromOldList(id string) {
+	ids, err := b.oldList()
+	if err != nil || !slices.Contains(ids, id) {
 		return
 	}
-	if open {
-		ids = append(ids, id)
-		ids = ids[max(0, len(ids)-maxOpenRefunds):]
-	} else {
-		ids = slices.DeleteFunc(ids, func(s string) bool { return s == id })
-	}
-	b, _ := json.Marshal(ids)
-	if err := kv.put(openRefundsKey, b); err != nil {
-		logf("stripe: could not save the open refunds (%v)", err)
+	raw, _ := json.Marshal(slices.DeleteFunc(ids, func(s string) bool { return s == id }))
+	if b.kv.put(openRefundsKey, raw) == nil && b.blobs != nil {
+		_ = b.blobs.del(oldFallbackBlob + openRefundsKey)
 	}
 }
 
-// guardRefund runs one refund. earlier: a try of the same id may have moved the
-// money already; run must then prove any other answer than outcome_unknown.
-func guardRefund(kv kvStore, id string, run func(earlier bool) (refID, decline string)) (string, string) {
-	earlier := refundIsOpen(kv, id)
-	setRefundOpen(kv, id, true)
-	ref, reason := run(earlier)
+// find returns the record of id. A damaged one counts as open. err: the storage
+// did not answer, so it is not known whether there is one.
+func (b refundBook) find(id string) (o openRefund, open bool, err error) {
+	unread := openRefund{ID: id, At: nowFn().Unix(), Sent: true}
+	o, found, err := b.read(openBlobName(id))
+	switch {
+	case err == errDamaged:
+		return unread, true, nil
+	case found || err != nil:
+		return o, found && !o.Settled, err
+	}
+	ids, err := b.oldList()
+	if err == errDamaged {
+		return unread, true, nil
+	}
+	return unread, slices.Contains(ids, id), err
+}
+
+func (b refundBook) isOpen(id string) (bool, error) {
+	if id == "" {
+		return false, nil
+	}
+	_, open, err := b.find(id)
+	return open, err
+}
+
+// others lists the other open refunds that may be on one of rec's payments. A
+// record that cannot be read is one on an unknown payment: it must not stop
+// every refund of the shop.
+func (b refundBook) others(rec openRefund) (out []openRefund, err error) {
+	names, err := b.blobs.list()
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{rec.ID: true}
+	add := func(o openRefund) {
+		same := slices.ContainsFunc(o.PIs, func(pi string) bool { return slices.Contains(rec.PIs, pi) })
+		if !seen[o.ID] && !o.Settled && o.Broker == rec.Broker && (same || len(o.PIs) == 0 || len(rec.PIs) == 0) {
+			out = append(out, o)
+		}
+		seen[o.ID] = true
+	}
+	for _, name := range names {
+		if !strings.HasPrefix(name, openRefundBlob) || name == openBlobName(rec.ID) {
+			continue
+		}
+		o, found, err := b.read(name)
+		if err != nil {
+			logf("stripe: an open refund cannot be read (%v)", err)
+			out = append(out, openRefund{blob: name})
+		} else if found {
+			add(o)
+		}
+	}
+	ids, err := b.oldList()
+	if err != nil && err != errDamaged {
+		return nil, err
+	}
+	for _, id := range ids {
+		add(openRefund{ID: id})
+	}
+	return out, nil
+}
+
+// begin writes rec down before anything is sent. A decline means that nothing
+// may be sent: refund_not_sent when it is certainly the first try,
+// outcome_unknown when the record cannot be read, because an earlier try may
+// then be open.
+func (b refundBook) begin(rec openRefund) (refundTry, string) {
+	if rec.ID == "" {
+		return refundTry{}, "" // no id, so no retry either
+	}
+	old, open, err := b.find(rec.ID)
+	if err != nil {
+		logf("stripe: cannot read the open refunds (%v), nothing sent", err)
+		return refundTry{}, errOutcomeUnknown
+	}
+	now := nowFn().Unix()
+	rec.At = now
+	if open {
+		if len(old.PIs) == 0 { // from v1.14.1's list, or damaged
+			old.PIs, old.Broker = rec.PIs, rec.Broker
+		}
+		rec = old
+	} else if err := b.write(rec); err != nil {
+		logf("stripe: cannot write the refund down (%v), nothing sent", err)
+		return refundTry{}, declineRefundNotSent
+	}
+	others, err := b.others(rec)
+	if err != nil {
+		logf("stripe: cannot read the other open refunds (%v), nothing sent", err)
+		if open {
+			return refundTry{}, errOutcomeUnknown
+		}
+		b.end(rec.ID)
+		return refundTry{}, declineRefundNotSent
+	}
+	return refundTry{rec: rec, book: b, earlier: open, marksSince: b.marksSince(now), others: others}, ""
+}
+
+// marksSince is when this version made its first refund; now when that cannot
+// be read, which is the careful answer.
+func (b refundBook) marksSince(now int64) int64 {
+	raw, found, err := b.blobs.get(marksSinceBlob)
+	if at, perr := strconv.ParseInt(string(raw), 10, 64); found && perr == nil && at <= now {
+		return at
+	} // later than now: the till's clock was ahead then
+	if err == nil {
+		_ = b.blobs.put(marksSinceBlob, []byte(strconv.FormatInt(now, 10)))
+	}
+	return now
+}
+
+// end closes id: its result is certain.
+func (b refundBook) end(id string) {
+	if id == "" || b.blobs == nil {
+		return
+	}
+	werr := b.write(openRefund{ID: id, Settled: true})
+	if _, err := b.oldList(); err != nil && werr == nil {
+		return // the mark must stay: that list may still name id
+	}
+	if err := b.blobs.del(openBlobName(id)); err != nil {
+		logf("stripe: cannot remove a refund record (%v), marked: %v", err, werr == nil)
+	}
+	b.dropFromOldList(id)
+}
+
+// run makes one refund. do must prove any answer but outcome_unknown when an
+// earlier try is open.
+func (b refundBook) run(rec openRefund, do func(t refundTry) (refID, decline string)) (string, string) {
+	t, decline := b.begin(rec)
+	if decline != "" {
+		return "", decline
+	}
+	ref, reason := do(t)
 	if reason != errOutcomeUnknown && reason != declineRefundPartial {
-		setRefundOpen(kv, id, false)
+		b.end(rec.ID)
 	}
 	return ref, reason
 }
 
-// refundDecline words a decline of refund id: a refusal from outside
-// guardRefund does not close a refund that may have been made.
-func refundDecline(kv kvStore, id, reason string) string {
-	if reason != declineRefundPartial && refundIsOpen(kv, id) {
+// newOpenRefund is the record of p, with the payments core named.
+func newOpenRefund(p eventPayload) openRefund {
+	o := openRefund{ID: p.EventID}
+	for _, l := range p.OriginalPayments {
+		if l.TransactionRef != "" && !slices.Contains(o.PIs, l.TransactionRef) {
+			o.PIs = append(o.PIs, l.TransactionRef)
+		}
+	}
+	return o
+}
+
+// decline words a decline of refund id for the till: a refusal from outside run
+// does not close a refund that may have been made, and a code the till does not
+// know is never sent, because an older till would unlock the sale on it.
+func (b refundBook) decline(id, reason string) string {
+	if reason == declineRefundPartial {
+		return reason
+	}
+	if open, err := b.isOpen(id); open || err != nil || !refundCodes[reason] {
 		return errOutcomeUnknown
 	}
 	return reason
@@ -78,6 +390,7 @@ type refundRow struct {
 	ID       string            `json:"id"`
 	Status   string            `json:"status"`
 	Amount   int64             `json:"amount"`
+	Created  int64             `json:"created"`
 	Metadata map[string]string `json:"metadata"`
 }
 
@@ -91,29 +404,59 @@ func refundVerdict(status string) string {
 	case "succeeded", "pending":
 		return ""
 	case "failed", "canceled":
-		return "refund_failed"
+		return declineRefundDenied
 	}
 	return errOutcomeUnknown // requires_action or a new status: made, not finished
 }
 
-// findRefund looks for an earlier refund made under idem. reason is
-// outcome_unknown when Stripe's list cannot settle it: not readable, or a
-// refund of the same amount without our mark (made by an older version).
-func findRefund(api stripeAPI, pi string, amount int64, idem string) (row refundRow, found bool, reason string) {
+// findRefund looks for a refund made under idem, or for an open older refund
+// that is now this one. A reason means that nothing may be sent: outcome_unknown
+// when this id may have moved money and Stripe's list cannot settle it.
+func findRefund(api stripeAPI, pi string, amount int64, idem string, t refundTry) (row refundRow, found bool, reason string) {
 	body, status, ok := api.call("GET", "/v1/refunds?limit=100&payment_intent="+url.QueryEscape(pi), "", "")
+	if ok && !t.earlier && status == 401 {
+		return refundRow{}, false, declineInvalidKey // nothing was ever sent for this id
+	}
+	if !t.mustLook() || ok && !t.earlier && status == 403 {
+		// 403: the refund would be refused too, write permission includes read
+		// (docs.stripe.com/keys/restricted-api-keys).
+		reason = declineRefundNotSent
+	} else {
+		reason = errOutcomeUnknown
+	}
 	var list struct {
 		Data *[]refundRow `json:"data"`
 	}
 	if !ok || status != 200 || json.Unmarshal(body, &list) != nil || list.Data == nil {
-		return refundRow{}, false, errOutcomeUnknown
+		return refundRow{}, false, reason
 	}
 	for _, r := range *list.Data {
 		if r.Metadata[refundMetaKey] == idem {
 			return r, true, ""
 		}
 	}
+	for _, o := range t.others {
+		made := false
+		for _, r := range *list.Data {
+			by := madeBy(r, o, pi)
+			if by == "" {
+				continue
+			}
+			made, o.ID = true, by
+			if r.Amount == amount && o.free(r.ID, t.rec.ID) && refundVerdict(r.Status) != declineRefundDenied {
+				if !t.take(o, r.ID) {
+					return refundRow{}, false, reason
+				}
+				logf("stripe: an open refund on %s had been made", maskRef(pi))
+				return r, true, ""
+			}
+		}
+		if !made && len(o.PIs) == 1 && t.rec.At-o.At > inFlight { // it was never made
+			t.book.end(o.ID)
+		}
+	}
 	for _, r := range *list.Data {
-		if r.Metadata[refundMetaKey] == "" && r.Amount == amount {
+		if t.maybeOurs(r, amount) {
 			return refundRow{}, false, errOutcomeUnknown
 		}
 	}

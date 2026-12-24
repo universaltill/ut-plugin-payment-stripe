@@ -95,15 +95,52 @@ the legs already refunded instead of refunding them again. Reversals ignore `ref
 refunds are tested against fakes of Stripe's documented behaviour, not a live
 account.
 
-### When Stripe gives no clear answer (v1.14.1)
+### When Stripe gives no clear answer (v1.14.2)
 
 A lost answer, a Stripe 5xx, a 409 or a 429 on a refund is declined as
-`outcome_unknown`: the money may be on its way back. Tap Refund again on the
-**same** refund. The plugin then looks in Stripe's list of refunds first, reports
-the refund it finds, and sends nothing when it cannot read the list. A refund that
-Stripe answered with a 500 without making it stays unknown for as long as Stripe
-keeps that answer (at least 24 hours): check the Stripe Dashboard. Before v1.14.1
-such a refund was reported as declined, and the next try could pay it twice.
+`outcome_unknown`: the money may be on its way back.
+
+What to do (till v0.45.0):
+
+1. Press Refund again for the **same** refund, on the same screen. The plugin
+   first looks in Stripe's list of refunds, reports the refund it finds, and sends
+   nothing when it cannot read the list.
+2. If that keeps failing, restart the till. A manager then checks the payment in the
+   Stripe Dashboard and settles it under **Settings > Payments > Payments needing
+   attention**.
+3. If the till then still needs the refund, start it again. When the first one did go
+   out with the same amount, the plugin reports that one and sends no second one;
+   otherwise it pays now.
+
+Rules:
+
+- The plugin writes each refund down before it sends it. If it cannot, it sends
+  nothing and declines with `refund_not_sent`.
+- `refund_denied`: Stripe refused the refund for good. `refund_not_sent`: nothing was
+  sent. The till may offer the refund again after either.
+- A refund that Stripe answered with a 500 without making it stays unknown for as long
+  as Stripe keeps that answer (at least 24 hours).
+- Versions before v1.14.1 did not mark their refunds. An unmarked refund of the same amount on the same payment (also one made in
+  the Dashboard) may be the one that was asked for, so the plugin answers
+  `outcome_unknown` and sends nothing. This applies only to a refund made before the
+  update, or up to a day after it, and only for 3 days after that refund was made.
+  A refund that is already held must be settled as in step 2; one started after those
+  3 days ignores it. If a refund was left unknown before the
+  update and is more than 3 days old, check the Dashboard before you repeat it.
+- Tap to Pay on iPhone goes through the cloud, which gives a total and no list. If an
+  older refund of the payment is open and the total cannot be read, the plugin sends
+  nothing (`refund_not_sent`): try again later. If the total could not be read when the
+  older refund was sent, step 3 cannot settle it and the new one is sent: check the
+  Dashboard first.
+
+### Pay again after an unknown payment (v1.14.2)
+
+When a card payment ended as `outcome_unknown`, tap **Pay** again on the same basket.
+The plugin looks up the first payment before anything else. If it went through, it is
+this sale's payment. If it was cancelled, a new one starts. Until that is known, every
+other problem on the retry (reader, key, connection, currency, a setting) is also
+answered as `outcome_unknown`, so that the till does not free the sale for cash. If it
+stays so, check the payment in the Stripe Dashboard first.
 
 ## Reader per call and reader state (v1.9.0, ut-docs#6566)
 

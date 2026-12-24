@@ -19,7 +19,9 @@ jobs:
       - name: go test
         # Host GOOS/GOARCH: only the untagged terminal.go flow and its tests
         # compile here; main.go's wasip1-only host imports don't (ut-docs#6304).
-        run: go test ./...
+        # wasm_refund_test.go builds and runs them, which the test cache cannot
+        # see: -count=1.
+        run: go test -count=1 ./...
       - name: Compile + skip-check the live simulated-reader test (ut-docs#7081)
         # No secret here: proves the stripelive file compiles and skips green without a key.
         run: |

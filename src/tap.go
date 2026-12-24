@@ -82,13 +82,14 @@ func tapMain(ev event) {
 		os.Exit(approved)
 	case strings.HasSuffix(ev.Type, ".refund"):
 		persistResult = false
-		id, reason := tapRefund(hostBroker{}, pluginKV, ev.Payload)
+		id, reason := tapRefund(hostBroker{}, pluginRefunds, ev.Payload)
 		if reason != "" {
 			decline(amount, "", reason)
 		}
 		approve(amount, "", id)
 	case strings.HasSuffix(ev.Type, ".authorize"):
 		out := tapAuthorize(hostBroker{}, pluginKV, tapRequest{Key: ev.ID, Amount: amount, Currency: currency}, time.Now().Unix())
+		chargeEventID = "" // out has settled the earlier try
 		switch out.kind {
 		case tapApproved:
 			approve(amount, currency, out.ref)

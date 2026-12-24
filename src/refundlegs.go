@@ -83,14 +83,17 @@ func legRefundKey(eventID, pi string, amount int64) string {
 // refundLegs refunds each leg's own amount, in order, stopping at the first
 // failure. A retry goes through every leg again: the ones already done are found
 // in Stripe's list (refundopen.go) or replayed under the same key. A failure after a done leg is refund_partial.
-func refundLegs(api stripeAPI, p eventPayload, earlier bool) (refID, decline string) {
+func refundLegs(api stripeAPI, p eventPayload, t refundTry) (refID, decline string) {
 	legs, d := planLegs(p)
+	if d != "" && t.earlier {
+		return "", errOutcomeUnknown // says nothing about the earlier try
+	}
 	if d != "" {
 		return "", d
 	}
 	var ids []string
 	for i, l := range legs {
-		id, done, _, reason := refundOne(api, l.Ref, l.Amount, legRefundKey(p.EventID, l.Ref, l.Amount), earlier)
+		id, done, _, reason := refundOne(api, l.Ref, l.Amount, legRefundKey(p.EventID, l.Ref, l.Amount), t)
 		if !done {
 			if i > 0 {
 				logf("stripe: REFUND PARTIAL: %d of %d legs done, leg on %s failed (%s)", i, len(legs), maskRef(l.Ref), scrubRefs(reason))
