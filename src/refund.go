@@ -19,31 +19,50 @@ func stripeTooLarge(code string) bool {
 
 // refundOne asks Stripe to refund amount on one PaymentIntent. done=true on
 // success (refID set). tooLarge=true when Stripe definitively says this
-// charge cannot take it. Otherwise reason is the decline code. idem is the
-// Idempotency-Key ("" = none): the till re-sends the same event id when the
-// cashier retries a refund whose reply was lost, and Stripe then replays the
-// first answer instead of refunding again (ut-docs#6598).
-func refundOne(api stripeAPI, pi string, amount int64, idem string) (refID string, done, tooLarge bool, reason string) {
-	body, status, ok := api.call("POST", "/v1/refunds", fmt.Sprintf("payment_intent=%s&amount=%d", url.QueryEscape(pi), amount), idem)
-	if !ok {
-		return "", false, false, "network_error"
+// charge cannot take it. Otherwise reason is the decline code; outcome_unknown
+// when the money may have moved. idem is the Idempotency-Key ("" = none): the
+// till re-sends the same event id when the cashier retries a refund whose reply
+// was lost, and Stripe then replays the first answer instead of refunding again
+// (ut-docs#6598). earlier: such a try may have gone through, so Stripe's list
+// is read before anything is sent (refundopen.go).
+func refundOne(api stripeAPI, pi string, amount int64, idem string, earlier bool) (refID string, done, tooLarge bool, reason string) {
+	if earlier {
+		r, found, reason := findRefund(api, pi, amount, idem)
+		if found {
+			reason = refundVerdict(r.Status)
+			return r.ID, reason == "", false, reason
+		}
+		if reason != "" {
+			return "", false, false, reason
+		}
+	}
+	form := fmt.Sprintf("payment_intent=%s&amount=%d", url.QueryEscape(pi), amount)
+	if idem != "" {
+		form += "&metadata[" + refundMetaKey + "]=" + url.QueryEscape(idem)
+	}
+	body, status, ok := api.call("POST", "/v1/refunds", form, idem)
+	if indeterminate(status, ok) {
+		return "", false, false, errOutcomeUnknown
 	}
 	if status == 401 {
 		return "", false, false, declineInvalidKey
 	}
 	var rf struct {
-		ID     string `json:"id"`
-		Status string `json:"status"`
-		Error  struct {
+		refundRow
+		Error struct {
+			Type string `json:"type"`
 			Code string `json:"code"`
 		} `json:"error"`
 	}
 	_ = json.Unmarshal(body, &rf)
-	switch rf.Status {
-	case "succeeded", "pending":
-		return rf.ID, true, false, ""
+	switch {
+	case rf.Error.Type == "idempotency_error": // this key already made a request
+		return "", false, false, errOutcomeUnknown
+	case rf.Error.Code != "" || rf.Error.Type != "" || status >= 400:
+		return "", false, stripeTooLarge(rf.Error.Code), firstNonEmpty(rf.Error.Code, "refund_failed")
 	}
-	return "", false, stripeTooLarge(rf.Error.Code), firstNonEmpty(rf.Error.Code, "refund_failed")
+	reason = refundVerdict(rf.Status)
+	return rf.ID, reason == "", false, reason
 }
 
 // legacyRefundKey is the v1.7.0 key; "" without an event id.
@@ -60,21 +79,30 @@ func legacyRefundKey(eventID, pi string) string {
 // It never guesses a charge: no reference means unknown_original_payment.
 // With a per-leg refund_amount (ut-docs#6603) it hands over to refundLegs.
 func refundSale(api stripeAPI, kv kvStore, links linkStore, p eventPayload) (refID, decline string) {
-	if perLegMode(p) {
-		return refundLegs(api, p)
-	}
+	return guardRefund(kv, p.EventID, func(earlier bool) (string, string) {
+		if perLegMode(p) {
+			return refundLegs(api, p, earlier)
+		}
+		return refundWhole(api, kv, links, p, earlier)
+	})
+}
+
+func refundWhole(api stripeAPI, kv kvStore, links linkStore, p eventPayload, earlier bool) (refID, decline string) {
 	refs := refundRefs(kv, links, p, "sale_pi:")
 	if len(refs) == 0 {
+		if earlier {
+			return "", errOutcomeUnknown
+		}
 		return "", declineUnknownOriginal
 	}
 	last := "refund_failed"
 	for _, pi := range refs {
-		id, done, tooLarge, reason := refundOne(api, pi, p.Amount, legacyRefundKey(p.EventID, pi))
+		id, done, tooLarge, reason := refundOne(api, pi, p.Amount, legacyRefundKey(p.EventID, pi), earlier)
 		if done {
 			logf("stripe: REFUNDED %d on %s (%s)", p.Amount, maskRef(pi), maskRef(id))
 			return id, ""
 		}
-		if p.Reversal && reason != "network_error" {
+		if p.Reversal && reason != errOutcomeUnknown {
 			if wasHeld, released := releaseHeldReversal(api, pi, p.EventID); released {
 				logf("stripe: RELEASED the hold on %s", maskRef(pi))
 				return pi, ""

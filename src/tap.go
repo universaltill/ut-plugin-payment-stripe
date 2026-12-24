@@ -82,7 +82,7 @@ func tapMain(ev event) {
 		os.Exit(approved)
 	case strings.HasSuffix(ev.Type, ".refund"):
 		persistResult = false
-		id, reason := tapRefund(hostBroker{}, ev.Payload)
+		id, reason := tapRefund(hostBroker{}, pluginKV, ev.Payload)
 		if reason != "" {
 			decline(amount, "", reason)
 		}

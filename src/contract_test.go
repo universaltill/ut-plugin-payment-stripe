@@ -362,7 +362,7 @@ func TestWireRefundBodyAndOutcomes(t *testing.T) {
 	if !out.approved {
 		t.Fatalf("setup %+v", out)
 	}
-	id, done, tooLarge, reason := refundOne(c.api, out.authCode, 500, "sale1")
+	id, done, tooLarge, reason := refundOne(c.api, out.authCode, 500, "sale1", false)
 	if !done || tooLarge || reason != "" || id != "re_1" {
 		t.Fatalf("refund = %q %v %v %q", id, done, tooLarge, reason)
 	}
@@ -371,7 +371,7 @@ func TestWireRefundBodyAndOutcomes(t *testing.T) {
 	}
 	// A PaymentIntent that never succeeded cannot be refunded: a decline.
 	s.pis["pi_x"] = &wirePI{status: "canceled"}
-	if _, done, _, reason := refundOne(c.api, "pi_x", 100, "sale2"); done || reason != "charge_not_refundable" {
+	if _, done, _, reason := refundOne(c.api, "pi_x", 100, "sale2", false); done || reason != "charge_not_refundable" {
 		t.Fatalf("refund of an uncharged PI: done=%v reason=%q", done, reason)
 	}
 }
