@@ -61,9 +61,10 @@ func findAttempt(kv kvStore, id string) (attemptEntry, bool) {
 
 // putAttempt stores e (replacing any entry with its id), newest last,
 // trimmed to maxAttempts. A no-op for an empty id (an older till sends none).
-func putAttempt(kv kvStore, e attemptEntry) {
+// The error is the host's refusal: no reader gets a payment without a record.
+func putAttempt(kv kvStore, e attemptEntry) error {
 	if e.ID == "" {
-		return
+		return nil
 	}
 	list := make([]attemptEntry, 0, maxAttempts)
 	for _, old := range loadAttempts(kv) {
@@ -76,7 +77,9 @@ func putAttempt(kv kvStore, e attemptEntry) {
 		list = list[len(list)-maxAttempts:]
 	}
 	b, _ := json.Marshal(list)
-	if err := kv.put(attemptsKey, b); err != nil {
-		logf("stripe: could not save the attempt record (%v); a retry of this sale may start a new charge", err)
+	err := kv.put(attemptsKey, b)
+	if err != nil {
+		logf("stripe: could not save the attempt record (%v)", err)
 	}
+	return err
 }
