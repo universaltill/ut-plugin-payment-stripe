@@ -1,6 +1,17 @@
 # Review record: a refund without a clear answer could be paid twice (v1.14.1)
 
-**Independent review: pending.** Tested only against fakes of Stripe's documentation and of the cloud's refund code.
+**Independent review: approved for release at 12926aa (2026-12-24).** Tested only against fakes of Stripe's documentation and of the cloud's refund code.
+
+Open after the review, planned for v1.14.2:
+
+- `guardRefund` still sends the refund when its id could not be stored. With failing storage, a lost answer followed by a refusal
+  and a new id paid 1000 instead of 500. Two refunds at once, more than 64 open refunds, or an upgrade in the middle of an unknown
+  refund can leave the id unrecorded in the same way.
+- A sale can stay locked: the broker reports most definite Stripe refusals as `provider_unavailable`, and an older unmarked refund
+  of the same amount stops the lookup.
+- 9 of 22 mutations survived, among them the host denial on a retry, the same-amount check, the limit of 64 and the `main.go` wiring.
+
+Not checked: real Stripe, the real broker, the plugin inside a running till, two till processes, tills older than v0.45.0.
 
 ## The fault
 
