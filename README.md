@@ -141,8 +141,20 @@ other problem on the retry (reader, key, connection, currency, a setting) is als
 answered as `outcome_unknown`, so that the till does not free the sale for cash. If it
 stays so, check the payment in the Stripe Dashboard first.
 
-Since v1.15.0 a payment goes to the reader only after its reference is stored. If that
-fails, the payment is cancelled and declined with `start_failed`: nothing was charged.
+Since v1.15.0 a payment goes to the reader only after its reference is stored.
+
+### When the till cannot store anything for the plugin (v1.15.0)
+
+The plugin needs the permissions `storage` and `blob:own`. If the till refuses its
+writes (a permission not granted, or the storage is full), the shop sees this:
+
+- **Card payments on a reader** are declined with `start_failed` and nothing reaches the
+  reader: take the payment another way. If Stripe returns the payment of an earlier try
+  on Pay again, the plugin checks it first: paid is approved, open stays
+  `outcome_unknown`.
+- **Refunds** are declined with `refund_not_sent`, and nothing is sent.
+- The till log says which permission is missing ("permission storage not granted" or
+  "permission blob:own not granted"). A manager grants it on the plugin's page.
 
 ### What happened to a payment: `payment.stripe.status` (v1.15.0)
 
@@ -152,7 +164,14 @@ The plugin only reads: its own record, else the till's reference, else Stripe's 
 `metadata[ut_request_id]`. It answers `approved` only for exactly the asked amount (a tip
 taken on the reader is in `tip_amount`), `cancelled`, `declined` (capture or release: the
 hold still stands), `not_found`, and `pending` for everything else. It works with the
-preview switch off. Tap to Pay keeps the cloud's own lookup.
+preview switch off. Tap to Pay keeps the cloud's own lookup. It answers `pending` when its
+record cannot be read, when the till sends no request id, and when two payments went
+through for one request (`paid_twice`: check the Dashboard and refund one).
+
+**Release condition.** No till may ask `.status` before Pay again, until this
+plugin has a `.cancel` hook, or the till falls back to `.authorize` after
+`pending`. Otherwise a payment still open at Stripe keeps the sale locked and nothing
+cancels it (review of PR 31, M3).
 
 ## Reader per call and reader state (v1.9.0, ut-docs#6566)
 

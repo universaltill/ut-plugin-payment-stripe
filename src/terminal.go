@@ -232,10 +232,16 @@ func (c *terminalCharger) charge() outcome {
 	rec.Ref, rec.Reader = pi.ID, c.readerID
 	rec.At = c.clk.now().Unix()
 	if putAttempt(c.kv, rec) != nil {
-		// Without a record the next try could not find this payment. No reader
-		// has seen it, so nobody can pay it, whatever the cancel answers.
-		c.api.call("POST", "/v1/payment_intents/"+pi.ID+"/cancel", "", "")
-		return refused(declineStartFailed)
+		// Without a record the next try could not find this payment, so it does
+		// not go to the reader. The same key may have given back the payment of
+		// an earlier try that a reader did show: it may be paid.
+		switch c.settle(pi.ID, false, false) {
+		case piPaid:
+			return c.paid(pi.ID)
+		case piCancelled:
+			return refused(declineStartFailed)
+		}
+		return refused(errOutcomeUnknown)
 	}
 
 	// 2. Tell the reader to collect + process the payment. One PaymentIntent is

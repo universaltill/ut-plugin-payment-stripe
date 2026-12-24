@@ -29,7 +29,8 @@ type wasmHost struct {
 	mod      wazero.CompiledModule
 	settings map[string]string
 	kv       map[string]string
-	kvFails  bool // storage_set refuses
+	kvFails  bool  // storage_set refuses
+	kvGetRC  int32 // storage_get answers this host code when not 0
 	blobs    *fakeBlobs
 	stripe   *ledgerStripe
 	charges  stripeAPI // answers instead of stripe when set
@@ -96,6 +97,9 @@ func (h *wasmHost) hostModule(ctx context.Context) {
 	})
 	f("view_query", func(_ context.Context, _ api.Module, _, _, _, _, _, _ uint32) int32 { return -1 })
 	f("storage_get", func(_ context.Context, m api.Module, kp, kl, dp, dc uint32) int32 {
+		if h.kvGetRC != 0 {
+			return h.kvGetRC
+		}
 		if v, ok := h.kv[get(m, kp, kl)]; ok {
 			return give(m, dp, dc, v)
 		}

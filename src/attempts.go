@@ -47,6 +47,31 @@ func loadAttempts(kv kvStore) []attemptEntry {
 	return list
 }
 
+// strictKV can tell "no value" from "could not read".
+type strictKV interface {
+	lookup(k string) (string, error)
+}
+
+func lookupKV(kv kvStore, k string) (string, error) {
+	if s, ok := kv.(strictKV); ok {
+		return s.lookup(k)
+	}
+	return kv.get(k), nil
+}
+
+// readAttempts is loadAttempts that reports a record it cannot read.
+func readAttempts(kv kvStore) ([]attemptEntry, error) {
+	raw, err := lookupKV(kv, attemptsKey)
+	if err != nil || raw == "" {
+		return nil, err
+	}
+	var list []attemptEntry
+	if err := json.Unmarshal([]byte(raw), &list); err != nil {
+		return nil, err
+	}
+	return list, nil
+}
+
 func findAttempt(kv kvStore, id string) (attemptEntry, bool) {
 	if id == "" {
 		return attemptEntry{}, false

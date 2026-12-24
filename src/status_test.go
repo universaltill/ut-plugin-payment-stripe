@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -273,6 +274,13 @@ func TestTheBuiltPluginAnswersStatusAndChargesNothing(t *testing.T) {
 		_ = json.Unmarshal([]byte(h.answer), &ans)
 		return ans.Outcome, ans.Error, api.calls
 	}
+	for _, rc := range []int32{-2, -3} {
+		h.kvGetRC = rc
+		if outcome, er, _ := ask("sk_live_x", nil, oneAnswer{200, paidBodyFull}); outcome != "pending" || er != "record_unreadable" {
+			t.Errorf("storage_get %d: %q %q", rc, outcome, er)
+		}
+	}
+	h.kvGetRC = 0
 	paid := oneAnswer{200, paidBodyFull}
 	for _, c := range []struct {
 		name, key   string
@@ -300,3 +308,46 @@ func TestTheBuiltPluginAnswersStatusAndChargesNothing(t *testing.T) {
 }
 
 const paidBodyFull = `{"id":"pi_1","status":"succeeded","currency":"gbp","amount":1250,"amount_received":1250,"metadata":{"ut_request_id":"att-1"}}`
+
+// unreadableKV: the host answered, but not with the value (for example -3).
+type unreadableKV struct{ memKV }
+
+func (unreadableKV) lookup(string) (string, error) { return "", errors.New("host code -3") }
+
+func TestStatusDoesNotTakeAnUnreadableRecordForNoRecord(t *testing.T) {
+	search := oneAnswer{200, `{"data":[]}`}
+	for name, kv := range map[string]kvStore{"storage error": unreadableKV{memKV{}}, "damaged": memKV{attemptsKey: "{not json"}} {
+		api := &oneStripe{answers: map[string]oneAnswer{searchPI: search}}
+		if got := askStatus(t, api, kv, eventPayload{Amount: 1250}); got["outcome"] != "pending" {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
+func TestStatusWithoutARequestIDIsPending(t *testing.T) {
+	api := &oneStripe{answers: map[string]oneAnswer{getPI: {200, strings.Replace(paidBodyFull, "att-1", "someone-else", 1)}}}
+	got := answerMap(t, statusAnswer(api, memKV{}, &fakeClock{}, eventPayload{Kind: "authorize", TransactionRef: "pi_1", Amount: 1250, Currency: "GBP"}, "", false))
+	if got["outcome"] != "pending" {
+		t.Errorf("%v", got)
+	}
+}
+
+// Two paid payments under one request: the customer paid twice. One clean
+// approval would hide the second.
+func TestStatusOfTwoPaymentsUnderOneRequest(t *testing.T) {
+	hit := `{"id":"pi_1","metadata":{"ut_request_id":"att-1"}},{"id":"pi_2","metadata":{"ut_request_id":"att-1"}}`
+	paid2 := strings.Replace(pi("pi_1", "succeeded", 1250, 0, ""), "pi_1", "pi_2", 1)
+	api := &oneStripe{answers: map[string]oneAnswer{getPI: {200, pi("pi_1", "succeeded", 1250, 0, "")}, "GET /v1/payment_intents/pi_2": {200, paid2}, searchPI: {200, `{"data":[` + hit + `]}`}}}
+	if got := askStatus(t, api, memKV{}, eventPayload{Amount: 1250, Currency: "GBP"}); got["outcome"] != "pending" || got["error"] != "paid_twice" {
+		t.Errorf("%v", got)
+	}
+}
+
+func TestTheLogNamesAMissingPermission(t *testing.T) {
+	if got := hostCode(-2, "blob:own"); !strings.Contains(got, "blob:own not granted") {
+		t.Errorf("%q", got)
+	}
+	if got := hostCode(-5, "blob:own"); got != "host code -5" {
+		t.Errorf("%q", got)
+	}
+}

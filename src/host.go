@@ -53,7 +53,7 @@ func readGrow(call func(dst []byte) int32) (string, int32) {
 			return "", n
 		}
 		if int(n) > len(buf) {
-			return "", -1
+			return "", -3 // it grew in between: not "no value"
 		}
 	}
 	return string(buf[:n]), n
@@ -91,6 +91,24 @@ func (o overflowKV) get(k string) string {
 	return string(b)
 }
 
+// lookup is get that reports a read the host refused.
+func (o overflowKV) lookup(k string) (string, error) {
+	if o.blobs != nil {
+		if b, found, err := o.blobs.get(fallbackBlob + k); err != nil || found {
+			return string(b), err
+		}
+	}
+	v, err := lookupKV(o.raw, k)
+	if err != nil || v != "" || o.blobs == nil {
+		return v, err
+	}
+	b, found, err := o.blobs.get(oldFallbackBlob + k)
+	if err != nil || !found {
+		return "", err
+	}
+	return string(b), nil
+}
+
 func (o overflowKV) put(k string, v []byte) error {
 	err := o.raw.put(k, v)
 	if o.blobs == nil {
@@ -108,6 +126,15 @@ func (o overflowKV) put(k string, v []byte) error {
 		return fmt.Errorf("storage: %v; blob: %v", err, berr)
 	}
 	return nil
+}
+
+// hostCode words a host refusal for the log (universal-till wasm_hostfns.go:
+// -2 is a permission the till has not granted).
+func hostCode(rc int32, permission string) string {
+	if rc == -2 {
+		return "permission " + permission + " not granted (a manager grants it on the plugin's page)"
+	}
+	return fmt.Sprintf("host code %d", rc)
 }
 
 // origPayment is one leg of the original sale as core reports it on a refund

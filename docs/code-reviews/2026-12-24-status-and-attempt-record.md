@@ -1,6 +1,6 @@
 # Review record: `.status`, and no payment without a record (v1.15.0)
 
-**Independent review: pending.** Tested only against fakes of Stripe's documentation, of the till's host functions and of the cloud's broker.
+**Independent review: Fable at b4c45f2, may be released after M1; M1, M2, M3 (README), L1, L2, L3 fixed since and need a look at the difference.** Tested only against fakes of Stripe's documentation, of the till's host functions and of the cloud's broker.
 
 ## What changed
 
@@ -19,6 +19,20 @@
 in v0.36.3 (the plugin's minimum) and v0.45.0, and both bind a refund's `session_status` to its PaymentIntent. An additional till sees only its own
 payments there, but the cloud refuses its refunds anyway (`device_role_forbidden`). Checked in git, not on the running service.
 
+## Review findings at b4c45f2, fixed since
+
+| Finding | Now |
+|---|---|
+| M1: storage neither reads nor writes on a retry; the same key returns the first try's payment, paid on the reader; answered `start_failed` | the payment is settled first: paid is approved, cancelled is `start_failed`, else `outcome_unknown` |
+| M2: what the shop sees when storage refuses writes | README section; the log names the missing permission (`storage`, `blob:own`) |
+| M3: Pay again on a till with contract A and no `.cancel` | release condition in the README (risk 1 below) |
+| L1: an unreadable or damaged record counted as no record (`not_found`) | `pending`, `record_unreadable` |
+| L2: no `authorize_request_id` skipped the request check | `pending` |
+| L3: two paid payments under one request id reported as one approval | `pending`, `paid_twice` |
+
+Red, before the fixes: `paid: reason:start_failed`, `not known: reason:start_failed`; `storage error: map[outcome:not_found]`, `damaged: map[outcome:not_found]`;
+`map[... outcome:approved ...]` without a request id and for two payments; on the built module `storage_get -2: "pending" "network_error"`.
+
 ## Risks for the reviewer
 
 1. **Pay again on a till with contract A.** Such a till asks `.status` first and, on `pending`, does not send `.authorize`. A payment that is still
@@ -30,8 +44,9 @@ payments there, but the cloud refuses its refunds anyway (`device_role_forbidden
 3. "The hold still stands" is said after two reads, 3 s apart. A capture that Stripe carries out later than that would be called `declined`. The 3 s are ours.
 4. A capture on a hold that has ended is `pending`: the contract has no word for it. The same capture sent again answers `hold_gone`.
 5. `.status` reports a reader tip also with the preview off, where `.authorize` does not. The amount taken would not match otherwise.
-6. A till that cannot store anything takes no reader payment any more. The first Pay after storage works again can fail once, because the same key
-   returns the cancelled payment; the one after that starts a new payment.
+6. A till that cannot store anything takes no reader payment any more. A payment the same key returns is settled first (M1); one still open at
+   the end of the 24 s is `outcome_unknown`, also when no reader ever showed it. The first Pay after storage works again can fail once, because the
+   same key returns the cancelled payment; the one after that starts a new payment.
 7. A Tap to Pay refund now needs the cloud to answer twice. While it cannot give the total, no refund goes out by this way.
 8. An open payment is still remembered among the last 8 only. `.status` finds an older one by search; `.authorize` does not search.
 9. The till polls `.status` every 3 s while the customer pays: one more GET each time. No `progress` word is sent.

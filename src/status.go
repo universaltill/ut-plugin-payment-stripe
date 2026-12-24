@@ -62,8 +62,18 @@ func statusAnswer(api stripeAPI, kv kvStore, clk clock, p eventPayload, hostMode
 
 func authorizeVerdict(api stripeAPI, kv kvStore, p eventPayload, slip bool) map[string]any {
 	id := p.AuthorizeRequestID
-	if rec, _ := findAttempt(kv, id); rec.Ref != "" {
-		return paymentVerdict(api, rec.Ref, "", p, slip)
+	if id == "" {
+		return verdict(verdictPending, "invalid_request_id")
+	}
+	list, err := readAttempts(kv)
+	if err != nil {
+		logf("stripe: status: the attempt record cannot be read (%v)", err)
+		return verdict(verdictPending, "record_unreadable")
+	}
+	for _, rec := range list {
+		if rec.ID == id && rec.Ref != "" {
+			return paymentVerdict(api, rec.Ref, "", p, slip)
+		}
 	}
 	if validPIRef(p.TransactionRef) {
 		return paymentVerdict(api, p.TransactionRef, id, p, slip)
@@ -73,16 +83,23 @@ func authorizeVerdict(api stripeAPI, kv kvStore, p eventPayload, slip bool) map[
 		return verdict(verdictPending, reason)
 	}
 	// One request can have a cancelled try and a later one. Paid wins; one that
-	// is not over keeps the whole request open.
-	out := verdict(verdictNotFound, "")
+	// is not over keeps the whole request open. Two paid ones are two payments:
+	// a manager must see that, so it is no clean approval.
+	out, paid := verdict(verdictNotFound, ""), map[string]any(nil)
 	for i, ref := range refs {
 		m := paymentVerdict(api, ref, id, p, slip)
-		if m["outcome"] == verdictApproved {
-			return m
-		}
-		if i == 0 || m["outcome"] == verdictPending {
+		switch {
+		case m["outcome"] == verdictApproved && paid != nil:
+			logf("stripe: status: two payments went through for one request")
+			return verdict(verdictPending, "paid_twice")
+		case m["outcome"] == verdictApproved:
+			paid = m
+		case i == 0 || m["outcome"] == verdictPending:
 			out = m
 		}
+	}
+	if paid != nil {
+		return paid
 	}
 	return out
 }

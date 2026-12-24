@@ -19,18 +19,20 @@ type refusingKV struct{ memKV }
 func (refusingKV) put(string, []byte) error { return errors.New("host code -3") }
 
 func TestAPaymentThatCannotBeRecordedNeverReachesTheReader(t *testing.T) {
-	for name, cancel := range map[string]oneAnswer{"cancelled": {200, `{"status":"canceled"}`}, "cancel lost": {-1, ""}} {
+	for name, c := range map[string]struct {
+		cancel oneAnswer
+		want   string
+	}{"cancelled": {oneAnswer{200, `{"status":"canceled"}`}, declineStartFailed}, "cancel lost": {oneAnswer{-1, ""}, errOutcomeUnknown}} {
 		clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
 		api := &oneStripe{answers: map[string]oneAnswer{
-			"POST /v1/payment_intents": {200, `{"id":"pi_1"}`}, "POST /v1/payment_intents/pi_1/cancel": cancel,
-			getPI: {200, paidBody}, "POST /v1/terminal": {200, "{}"}}}
-		c := terminalCharger{api: api, clk: clk, kv: refusingKV{memKV{}}, sk: "sk_live_x", currency: "gbp", readerID: "tmr_1", requestID: "att-1", amount: 1250, start: clk.t}
-		out := c.run()
-		if out.approved || out.reason != declineStartFailed {
+			"POST /v1/payment_intents": {200, `{"id":"pi_1"}`}, "POST /v1/payment_intents/pi_1/cancel": c.cancel,
+			getPI: {200, `{"id":"pi_1","status":"requires_payment_method"}`}, "POST /v1/terminal": {200, "{}"}}}
+		ch := terminalCharger{api: api, clk: clk, kv: refusingKV{memKV{}}, sk: "sk_live_x", currency: "gbp", readerID: "tmr_1", requestID: "att-1", amount: 1250, start: clk.t}
+		if out := ch.run(); out.approved || out.reason != c.want {
 			t.Errorf("%s: %+v", name, out)
 		}
-		if got := strings.Join(api.calls, ", "); got != "POST /v1/payment_intents, POST /v1/payment_intents/pi_1/cancel" {
-			t.Errorf("%s: calls %s", name, got)
+		if strings.Contains(strings.Join(api.calls, " "), "/v1/terminal/") {
+			t.Errorf("%s: calls %v", name, api.calls)
 		}
 	}
 }
@@ -164,6 +166,34 @@ func TestNoSimulatedSaleIsFreedAlthoughPaid(t *testing.T) {
 		}
 		if freed < 1000 {
 			t.Errorf("kills %v: only %d refusals, the simulation proves nothing", kills, freed)
+		}
+	}
+}
+
+// The retry cannot read the record, and the same Idempotency-Key gives back the
+// payment of the first try, which is on the reader and may be paid.
+func TestARetryWithoutStorageNeverFreesThePaymentOfTheFirstTry(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		pi     oneAnswer
+		cancel oneAnswer
+		want   outcome
+	}{
+		{"paid", oneAnswer{200, paidBody}, oneAnswer{400, `{"error":{"code":"payment_intent_unexpected_state"}}`}, outcome{approved: true}},
+		{"cancelled now", oneAnswer{200, `{"id":"pi_1","status":"requires_payment_method"}`}, oneAnswer{200, `{"status":"canceled"}`}, outcome{reason: declineStartFailed}},
+		{"not known", oneAnswer{500, "{}"}, oneAnswer{-1, ""}, outcome{reason: errOutcomeUnknown}},
+	} {
+		clk := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+		api := &oneStripe{answers: map[string]oneAnswer{
+			"POST /v1/payment_intents": {200, `{"id":"pi_1","status":"requires_payment_method"}`}, "POST /v1/payment_intents/pi_1/cancel": c.cancel,
+			getPI: c.pi, "POST /v1/terminal": {200, "{}"}}}
+		ch := terminalCharger{api: api, clk: clk, kv: refusingKV{memKV{}}, sk: "sk_live_x", currency: "gbp", readerID: "tmr_1", requestID: "att-1", amount: 1250, start: clk.t}
+		out := ch.run()
+		if out.approved != c.want.approved || out.reason != c.want.reason {
+			t.Errorf("%s: %+v", c.name, out)
+		}
+		if strings.Contains(strings.Join(api.calls, " "), "process_payment_intent") {
+			t.Errorf("%s: sent to the reader", c.name)
 		}
 	}
 }
