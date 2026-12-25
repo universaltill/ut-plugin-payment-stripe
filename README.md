@@ -95,7 +95,7 @@ the legs already refunded instead of refunding them again. Reversals ignore `ref
 refunds are tested against fakes of Stripe's documented behaviour, not a live
 account.
 
-### When Stripe gives no clear answer (v1.14.2, step 3 changed in v1.16.2)
+### When Stripe gives no clear answer (v1.14.2, step 3 changed in v1.16.2 and v1.16.3)
 
 A lost answer, a Stripe 5xx, a 409 or a 429 on a refund is declined as
 `outcome_unknown`: the money may be on its way back.
@@ -126,6 +126,17 @@ What to do (till v0.45.0):
    open refund on another card of the sale blocks until the next refund to that other card,
    which asks for its total. An open refund of several cards is cleared the
    same way, card by card, when it was never made.
+
+   **One sale paid by the card reader and by Tap to Pay** (v1.16.3): an open refund of
+   one of them also stops a refund of the other (`refund_not_sent`); before, both were
+   paid. What clears it:
+   - Stripe shows that it was not made, 10 minutes after it was last tried. The reader
+     side can see this when the shop's key belongs to the Stripe account that took the
+     tap payment. The Tap to Pay side cannot see it on till v0.45.1 and older.
+   - Or the next refund on **its own** method: refund the reader's card with the reader's
+     method, the tap card with Tap to Pay. When the first refund was never made, that one
+     goes through, and then the other method is free too.
+   - When it was made, only the table below helps.
 
    **Do not pay cash on top.** `refund_not_sent` here means that the customer may already
    have the money of the first refund. Look at the payment in the Stripe Dashboard.

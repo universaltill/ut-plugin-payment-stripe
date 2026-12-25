@@ -64,7 +64,7 @@ S5 asked for tests of three conditions that were right. Each fails when its cond
 
 - **Records of v1.16.1 have no sale.** On another payment such a record is taken for one of another sale, so that refund is sent, as before; on its own payment it blocks. Blocking on all of them would stop every sale of the shop. Its own repeat writes the sale down.
 - **Tap to Pay, till v0.45.1:** the till binds a refund to one payment and refuses the calls of a refund of several, so there a split tap refund is never sent at all. The total of another card is refused too: such an older refund is cleared by one refund to each card.
-- **Not covered:** an open refund on the reader and a new one through Tap to Pay (or the other way round) in one sale. They are two methods with separate records, like card and cash.
+- **Not covered:** an open refund on the reader and a new one through Tap to Pay (or the other way round) in one sale. They are two methods with separate records, like card and cash. Closed in v1.16.3: `2026-12-25-reader-and-tap-refunds.md`.
 - Provider calls of a refund with nothing older open are unchanged (tests count the lists read and the status calls).
 
 Red before the change:

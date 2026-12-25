@@ -157,6 +157,12 @@ func settleOlder(api stripeAPI, p eventPayload, refs []string, t *refundTry) (bl
 		if t.siblingReversal(o.openRefund) {
 			continue // findRefund looks for it
 		}
+		if o.Broker {
+			if !o.told(takenAll, t.rec.ID) && !settleTapHere(api, p, t.book, o, read, now) {
+				return true
+			}
+			continue
+		}
 		pis := o.PIs
 		if len(pis) == 0 {
 			pis = refs
@@ -205,6 +211,72 @@ func settleOlder(api stripeAPI, p eventPayload, refs []string, t *refundTry) (bl
 	return false
 }
 
+// judge weighs the total that Stripe shows as refunded on pi against a refund of
+// which there is no marked row: one made by Tap to Pay, or any one seen from
+// there. over: it was not made, or the till has booked it. wait: unless its last
+// try is long ago, it may still arrive.
+func (o older) judge(pi string, total, booked int64) (over, wait bool) {
+	before := o.Before
+	if len(o.PIs) > 1 {
+		before = nil // of which payment is not known
+	}
+	// Clear: shown before; the total has grown by later refunds.
+	notMade := total == 0 || before != nil && total <= *before || slices.Contains(o.Clear, pi)
+	// After "not refunded" money that the till has not booked counts as this
+	// refund's, also when it was shown as not made before.
+	unbooked := o.notRefunded && booked >= 0 && total > booked
+	over = !unbooked && (notMade || total == booked || o.notRefunded && before == nil && total < booked)
+	shown := before != nil && total > *before
+	return over, o.recorded && !shown
+}
+
+// settleTapHere settles an open Tap to Pay refund before one on the reader, with
+// the shop's own key. false: it was made or cannot be ruled out. That refund has
+// no mark of ours, so the totals decide, as in tapSettleOlder. The tap payment may
+// be on another Stripe account: an empty list counts only when this key can read
+// the payment. The next tap refund on that card settles it too.
+func settleTapHere(api stripeAPI, p eventPayload, book refundBook, o older, read func(string) []refundRow, now int64) bool {
+	no := func(pi, why string) bool {
+		logf("stripe: an open Tap to Pay refund of this sale (%s) %s: nothing sent. Check the payment in Stripe's Dashboard before the customer gets any other money", maskRef(pi), why)
+		return false
+	}
+	if len(o.PIs) == 0 {
+		return no("", "names no payment")
+	}
+	for _, pi := range o.PIs {
+		if slices.Contains(o.Clear, pi) && !o.notRefunded {
+			continue
+		}
+		rows := read(pi)
+		if rows == nil {
+			return no(pi, "cannot be looked up")
+		}
+		if len(rows) == 0 {
+			if _, reason := readPI(api, pi); reason != "" {
+				return no(pi, "cannot be looked up")
+			}
+		}
+		total := int64(0)
+		for _, r := range rows {
+			if refundVerdict(r.Status) != declineRefundDenied {
+				total += r.Amount
+			}
+		}
+		over, wait := o.judge(pi, total, p.booked(pi))
+		if !over {
+			return no(pi, "was made or cannot be ruled out, and the till has not booked it")
+		}
+		if wait && book.onItsWay(o.openRefund, now) {
+			return no(pi, "was tried a short time ago and may still arrive")
+		}
+		if !slices.Contains(o.Clear, pi) {
+			o.Clear = append(o.Clear, pi)
+		}
+	}
+	o.Void = true
+	return !o.recorded || book.write(o.openRefund) == nil
+}
+
 // tapSettleOlder is settleOlder on the broker path. The broker gives no list,
 // only the total of a payment, so the total before the older refund is compared
 // with the total now. When it cannot be read nothing is sent, also not a first
@@ -219,8 +291,16 @@ func settleOlder(api stripeAPI, p eventPayload, refs []string, t *refundTry) (bl
 // payments is then settled by one refund to each card.
 func tapSettleOlder(b brokerAPI, p eventPayload, t refundTry, amount int64, pays []string) (done bool, reason string) {
 	single := len(pays) == 1
-	if t.rec.ID == "" || t.earlier && (t.rec.Sent || !single) {
+	if t.rec.ID == "" || t.earlier && t.rec.Sent {
 		return false, "" // the cloud finds this id's own refund
+	}
+	if t.earlier && !single {
+		// Before v1.16.3 a split was sent without Sent: a refusal proves nothing.
+		defer func() {
+			if reason == declineRefundNotSent {
+				reason = errOutcomeUnknown
+			}
+		}()
 	}
 	if p.Reversal && p.AuthorizeRequestID != "" {
 		t.reversal = "reversal:" + p.AuthorizeRequestID
@@ -269,28 +349,20 @@ func tapSettleOlder(b brokerAPI, p eventPayload, t refundTry, amount int64, pays
 		if len(pis) == 0 {
 			pis = pays
 		}
-		blocked := false
+		// A reader refund that names no payment: which card to look at is not known.
+		blocked := len(o.PIs) == 0 && !o.Broker && o.recorded
 		for _, pi := range pis {
 			cleared := slices.Contains(o.Clear, pi)
 			if cleared && !o.notRefunded {
 				continue
 			}
 			total, ok := read(pi)
-			booked := p.booked(pi)
-			before := o.Before
-			if len(o.PIs) > 1 {
-				before = nil // of which payment is not known
-			}
-			// cleared: shown before; the total has grown by later refunds.
-			notMade := total == 0 || before != nil && total <= *before || cleared
-			// After "not refunded" money that the till has not booked counts as this
-			// refund's, also when it was shown as not made before.
-			unbooked := o.notRefunded && booked >= 0 && total > booked
-			if !ok || unbooked || !notMade && total != booked && !(o.notRefunded && before == nil && total < booked) {
+			over, wait := o.judge(pi, total, p.booked(pi))
+			if !ok || !over {
 				blocked = true
 				continue
 			}
-			if o.recorded && notMade && t.book.onItsWay(o.openRefund, clock) {
+			if wait && t.book.onItsWay(o.openRefund, clock) {
 				logf("stripe_tap: an older refund was tried less than %d minutes ago and may still arrive: nothing sent", inFlight/60)
 				return false, declineRefundNotSent
 			}
@@ -307,11 +379,11 @@ func tapSettleOlder(b brokerAPI, p eventPayload, t refundTry, amount int64, pays
 			return false, declineRefundNotSent
 		}
 	}
-	if !single {
-		return false, ""
-	}
 	rec := t.rec
-	rec.Amount, rec.Sent, rec.Before = amount, true, &now
+	rec.Sent = true
+	if single {
+		rec.Amount, rec.Before = amount, &now
+	}
 	if t.book.write(rec) != nil {
 		return false, declineRefundNotSent
 	}

@@ -242,7 +242,7 @@ func (b refundBook) isOpen(id string) (bool, error) {
 }
 
 // others lists the other open refunds that may be on one of rec's payments or
-// belong to its sale. A record that cannot be read, or that names no payment, is
+// belong to its sale. A reader refund and a Tap to Pay one meet by the sale only. A record that cannot be read, or that names no payment, is
 // one on an unknown payment: it must not stop every refund of the shop.
 func (b refundBook) others(rec openRefund) (out []openRefund, err error) {
 	names, err := b.blobs.list()
@@ -252,8 +252,8 @@ func (b refundBook) others(rec openRefund) (out []openRefund, err error) {
 	seen := map[string]bool{rec.ID: true}
 	add := func(o openRefund) {
 		same := slices.ContainsFunc(o.PIs, func(pi string) bool { return slices.Contains(rec.PIs, pi) })
-		same = same || len(o.PIs) == 0 && !o.Broker || rec.Sale != "" && o.Sale == rec.Sale
-		if !seen[o.ID] && !o.Settled && !o.Void && o.Broker == rec.Broker && same {
+		same = o.Broker == rec.Broker && (same || len(o.PIs) == 0 && !o.Broker) || rec.Sale != "" && o.Sale == rec.Sale
+		if !seen[o.ID] && !o.Settled && !o.Void && same {
 			out = append(out, o)
 		}
 		seen[o.ID] = true
