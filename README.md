@@ -95,7 +95,7 @@ the legs already refunded instead of refunding them again. Reversals ignore `ref
 refunds are tested against fakes of Stripe's documented behaviour, not a live
 account.
 
-### When Stripe gives no clear answer (v1.14.2, step 3 changed in v1.16.2 and v1.16.3)
+### When Stripe gives no clear answer (v1.14.2, step 3 changed in v1.16.2 to v1.16.4)
 
 A lost answer, a Stripe 5xx, a 409 or a 429 on a refund is declined as
 `outcome_unknown`: the money may be on its way back.
@@ -157,8 +157,8 @@ counted it. What unblocks it:
 | Till | How |
 |---|---|
 | v0.45.1 and older | Not on the till: it does not tell the plugin what a manager decided or what it has booked. Refund the rest in the Stripe Dashboard. |
-| a till that sends `closed_refunds` (universal-till PR 3139 and its follow-up, in no release on 2026-12-25) | The manager chooses **Refunded** for the first one. **Not refunded** is checked with Stripe on every refund and does not unblock a refund that Stripe shows as made. |
-| a till that sends `original_payments[].refunded_amount` (same) | Also without a decision, once the till has booked everything Stripe shows. |
+| a till that sends `closed_refunds` (universal-till PR 3139 and its follow-up, in no release on 2026-12-25) | The manager chooses **Refunded** for the first one. **Not refunded** is checked with Stripe on every refund. It does not unblock a refund that Stripe shows as made, unless the next row applies. |
+| a till that sends `original_payments[].refunded_amount` (same) | Once the till has booked exactly what Stripe shows as refunded on that payment, also without a decision, and from v1.16.4 also after **Not refunded** when nothing is pending there. When Stripe shows more, it stays blocked. |
 
 Rules:
 

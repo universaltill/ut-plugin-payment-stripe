@@ -411,6 +411,9 @@ func refundVerdict(status string) string {
 	return errOutcomeUnknown // requires_action or a new status: made, not finished
 }
 
+// done: the money went back; false also for pending and a status nobody knows.
+func (r refundRow) done() bool { return r.Status == "succeeded" }
+
 // listRefunds reads Stripe's list of refunds of pi. nil: it cannot be read, or
 // not all of it. A row without an id or an amount is one that cannot be read.
 func listRefunds(api stripeAPI, pi string) (rows []refundRow, status int, ok bool) {

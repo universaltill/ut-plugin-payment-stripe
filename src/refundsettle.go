@@ -14,6 +14,9 @@ package main
 //     amount, because the choice may have been wrong or the cashier may be
 //     repeating the older refund. The way out is a "refunded" from the till, a
 //     refunded_amount that explains all the money, or Stripe's Dashboard.
+//   - refunded_amount explains all the money when it is Stripe's total and
+//     nothing is pending: then the older one does not block, whatever it was. The
+//     till also says "not_refunded" about a refund it has booked under another id.
 
 import (
 	"encoding/json"
@@ -175,7 +178,7 @@ func settleOlder(api stripeAPI, p eventPayload, refs []string, t *refundTry) (bl
 				return true
 			}
 			var total, unmarked int64
-			made := false
+			made, pending := false, false
 			for _, r := range rows {
 				gone := refundVerdict(r.Status) == declineRefundDenied
 				ours := madeBy(r, o.openRefund, pi) != ""
@@ -184,6 +187,7 @@ func settleOlder(api stripeAPI, p eventPayload, refs []string, t *refundTry) (bl
 					continue
 				}
 				total += r.Amount
+				pending = pending || !r.done()
 				if r.Metadata[refundMetaKey] == "" {
 					unmarked += r.Amount
 				}
@@ -191,7 +195,7 @@ func settleOlder(api stripeAPI, p eventPayload, refs []string, t *refundTry) (bl
 			}
 			booked := p.booked(pi)
 			switch {
-			case made && (o.notRefunded || booked != total):
+			case made && (booked != total || o.notRefunded && pending):
 				logf("stripe: an older refund on %s was made or is pending at Stripe and the till has not booked it: nothing sent. Check the payment in Stripe's Dashboard before the customer gets any other money", maskRef(pi))
 				return true
 			case o.notRefunded && (booked >= 0 && total > booked || booked < 0 && unmarked > 0):
@@ -214,8 +218,9 @@ func settleOlder(api stripeAPI, p eventPayload, refs []string, t *refundTry) (bl
 // judge weighs the total that Stripe shows as refunded on pi against a refund of
 // which there is no marked row: one made by Tap to Pay, or any one seen from
 // there. over: it was not made, or the till has booked it. wait: unless its last
-// try is long ago, it may still arrive.
-func (o older) judge(pi string, total, booked int64) (over, wait bool) {
+// try is long ago, it may still arrive. pending: a refund in the total is not
+// finished; the broker's total does not show that.
+func (o older) judge(pi string, total, booked int64, pending bool) (over, wait bool) {
 	before := o.Before
 	if len(o.PIs) > 1 {
 		before = nil // of which payment is not known
@@ -225,7 +230,7 @@ func (o older) judge(pi string, total, booked int64) (over, wait bool) {
 	// After "not refunded" money that the till has not booked counts as this
 	// refund's, also when it was shown as not made before.
 	unbooked := o.notRefunded && booked >= 0 && total > booked
-	over = !unbooked && (notMade || total == booked || o.notRefunded && before == nil && total < booked)
+	over = !unbooked && (notMade || total == booked && !(o.notRefunded && pending) || o.notRefunded && before == nil && total < booked)
 	shown := before != nil && total > *before
 	return over, o.recorded && !shown
 }
@@ -256,13 +261,14 @@ func settleTapHere(api stripeAPI, p eventPayload, book refundBook, o older, read
 				return no(pi, "cannot be looked up")
 			}
 		}
-		total := int64(0)
+		total, pending := int64(0), false
 		for _, r := range rows {
 			if refundVerdict(r.Status) != declineRefundDenied {
 				total += r.Amount
+				pending = pending || !r.done()
 			}
 		}
-		over, wait := o.judge(pi, total, p.booked(pi))
+		over, wait := o.judge(pi, total, p.booked(pi), pending)
 		if !over {
 			return no(pi, "was made or cannot be ruled out, and the till has not booked it")
 		}
@@ -357,7 +363,7 @@ func tapSettleOlder(b brokerAPI, p eventPayload, t refundTry, amount int64, pays
 				continue
 			}
 			total, ok := read(pi)
-			over, wait := o.judge(pi, total, p.booked(pi))
+			over, wait := o.judge(pi, total, p.booked(pi), false)
 			if !ok || !over {
 				blocked = true
 				continue

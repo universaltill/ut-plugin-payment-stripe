@@ -375,7 +375,7 @@ func TestOddDecisions(t *testing.T) {
 	}{
 		{"both decisions: the careful one counts", -1, []string{"evt-1=not_refunded", "evt-1=refunded"}, "refund_not_sent"},
 		{"both decisions, the other way round", -1, []string{"evt-1=refunded", "evt-1=not_refunded"}, "refund_not_sent"},
-		{"made and booked, but the manager says not refunded", 500, []string{"evt-1=not_refunded"}, "refund_not_sent"},
+		{"made and booked, but the manager says not refunded", 500, []string{"evt-1=not_refunded"}, ""},
 		{"about the refund itself", -1, []string{"evt-1=refunded", "evt-2=not_refunded"}, ""},
 		{"no id", -1, []string{"evt-1=refunded", "=not_refunded"}, ""},
 	} {
