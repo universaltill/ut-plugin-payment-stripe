@@ -273,10 +273,14 @@ func tapRefund(b brokerAPI, book refundBook, p eventPayload) (refundID, decline 
 	return book.run(rec, func(t refundTry) (first, decline string) {
 		earlier := t.earlier
 		if len(amounts) == 1 && len(rec.PIs) == 1 {
-			if done, reason := tapSettleOthers(b, t, amounts[0]); done || reason != "" {
+			if done, reason := tapSettleOlder(b, p, t, amounts[0]); done || reason != "" {
 				return rec.PIs[0], reason
 			}
 			earlier = t.earlier && t.rec.Sent
+		} else if !t.earlier && (len(t.others) > 0 || p.ClosedRefunds.any("not_refunded")) {
+			// One total cannot settle several payments.
+			logf("stripe_tap: an older refund is not settled, nothing sent")
+			return "", declineRefundNotSent
 		}
 		for i, amt := range amounts {
 			body, _ := json.Marshal(map[string]int64{"amount_minor": amt})
@@ -297,57 +301,6 @@ func tapRefund(b brokerAPI, book refundBook, p eventPayload) (refundID, decline 
 		}
 		return first, ""
 	})
-}
-
-// tapSettleOthers settles an older open refund of the same payment before a new
-// one is sent. The broker gives no list of refunds, only the total, so the total
-// before the older one is compared with the total now. done: the older one was
-// made and is this refund. When the total cannot be read now, nothing is sent,
-// also not a first refund: without its total it could never be settled itself.
-// (Every ut-cloud version with a broker answers refunded_minor.)
-// An older one without a total from before (v1.14.2) can never be settled: then
-// the refund is sent, or it would be blocked for ever; Stripe never pays back
-// more than the payment.
-func tapSettleOthers(b brokerAPI, t refundTry, amount int64) (done bool, reason string) {
-	for _, o := range t.others {
-		if t.rec.ID != "" && o.Taken[takenAll] == t.rec.ID {
-			return true, "" // the answer to an earlier try was lost
-		}
-	}
-	if t.earlier && t.rec.Sent || t.rec.ID == "" {
-		return false, "" // the cloud finds this id's own refund
-	}
-	now, ok := tapRefunded(b)
-	if !ok {
-		logf("stripe_tap: cannot read what is refunded so far, nothing sent")
-		return false, declineRefundNotSent
-	}
-	for _, o := range t.others {
-		if o.Before == nil || !o.free(takenAll, t.rec.ID) {
-			continue
-		}
-		if now-*o.Before < o.Amount { // it was never made
-			if t.rec.At-o.At > inFlight {
-				t.book.end(o.ID)
-			} else if o.Before = nil; t.book.write(o) != nil { // else this refund would look like it
-				return false, declineRefundNotSent
-			}
-			continue
-		}
-		if o.Amount == amount {
-			if !t.take(o, takenAll) {
-				return false, declineRefundNotSent
-			}
-			logf("stripe_tap: an open refund had been made")
-			return true, ""
-		}
-	}
-	rec := t.rec
-	rec.Amount, rec.Sent, rec.Before = amount, true, &now
-	if t.book.write(rec) != nil {
-		return false, declineRefundNotSent
-	}
-	return false, ""
 }
 
 // tapRefunded asks the broker how much of the bound payment is refunded.

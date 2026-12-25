@@ -160,6 +160,9 @@ type origPayment struct {
 	// RefundAmount is what core allocated to this leg (only sent with 2 or
 	// more legs of the method); nil = absent, so 0 is distinguishable.
 	RefundAmount *int64 `json:"refund_amount,omitempty"`
+	// RefundedAmount is what this till has booked as refunded on this payment
+	// before this refund; nil = the till does not say.
+	RefundedAmount *int64 `json:"refunded_amount,omitempty"`
 	// ReaderID is the reader the leg was paid on (ut-docs#6566): context only,
 	// never used to route or validate a refund, which goes by TransactionRef.
 	ReaderID string `json:"reader_id,omitempty"`
@@ -194,6 +197,9 @@ type eventPayload struct {
 	// Tip is the tip already inside Amount (core's own tip entry).
 	Tip              int64         `json:"tip"`
 	OriginalPayments []origPayment `json:"original_payments"`
+	// ClosedRefunds: what a manager decided about earlier refunds of this sale
+	// (.refund, a till with universal-till PR 3139).
+	ClosedRefunds closedRefunds `json:"closed_refunds"`
 	// Host-supplied short-lived credential for THIS call only (ADR-0260): never
 	// stored, logged or echoed. HostMode is "test" or "live".
 	HostCredential string `json:"host_credential"`

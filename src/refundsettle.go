@@ -1,0 +1,277 @@
+package main
+
+// Older refunds that are not settled, before a new one is sent (ut-docs
+// payment-provider-contract.md, closed_refunds). They were left without an
+// answer and closed by a manager on the till: with a decision (closed_refunds),
+// or without one ("Mark as handled": till v0.45.1 says nothing then, and the
+// plugin sees only its own open record).
+//
+//   - The new refund is never answered from an older one.
+//   - "refunded": the older one is done.
+//   - "not_refunded", or no decision: Stripe is asked. Only when it shows that
+//     the older one was not made and is not pending is it forgotten. Made,
+//     pending or not readable: the record stays, nothing is sent, whatever the
+//     amount, because the choice may have been wrong or the cashier may be
+//     repeating the older refund. The way out is a "refunded" from the till, a
+//     refunded_amount that explains all the money, or Stripe's Dashboard.
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+)
+
+const (
+	closedRefunded    = "refunded"
+	closedNotRefunded = "not_refunded"
+)
+
+// closedRefund is a refund a manager closed: refund_id is its event id.
+type closedRefund struct {
+	RefundID string `json:"refund_id"`
+	Decision string `json:"decision"`
+}
+
+// closedRefunds never makes the event unreadable: a list that is not one means
+// that the till said nothing.
+type closedRefunds []closedRefund
+
+func (c *closedRefunds) UnmarshalJSON(raw []byte) error {
+	var list []closedRefund
+	if json.Unmarshal(raw, &list) == nil {
+		*c = list
+	}
+	return nil
+}
+
+func (c closedRefunds) any(decision string) bool {
+	return slices.ContainsFunc(c, func(r closedRefund) bool { return r.Decision == decision })
+}
+
+// booked is what the till has booked as refunded on pi, -1 when it does not say.
+func (p eventPayload) booked(pi string) int64 {
+	for _, o := range p.OriginalPayments {
+		if o.TransactionRef == pi && o.RefundedAmount != nil && !p.Reversal {
+			return *o.RefundedAmount
+		}
+	}
+	return -1
+}
+
+// sameReversal: r was made by another try of this reversal.
+func (t refundTry) sameReversal(r refundRow, pi string) bool {
+	id, ok := strings.CutPrefix(r.Metadata[refundMetaKey], "ut-refund-"+t.reversal)
+	return ok && (id == "-"+pi || strings.HasPrefix(id, ":") && strings.HasSuffix(id, "-"+pi))
+}
+
+func (t refundTry) siblingReversal(o openRefund) bool {
+	return t.reversal != "" && (o.ID == t.reversal || strings.HasPrefix(o.ID, t.reversal+":"))
+}
+
+// older is one refund to settle before the new one.
+type older struct {
+	openRefund
+	notRefunded bool // the manager said so; else nobody said anything
+	recorded    bool // there is an open record of it
+}
+
+// olderRefunds applies "refunded" and lists what is left. ok is false when a
+// record cannot be read.
+func olderRefunds(p eventPayload, t *refundTry) (list []older, ok bool) {
+	decided := map[string]string{}
+	for _, c := range p.ClosedRefunds {
+		if c.RefundID != "" && c.RefundID != t.rec.ID && decided[c.RefundID] != closedNotRefunded {
+			decided[c.RefundID] = c.Decision
+		}
+	}
+	seen := map[string]bool{}
+	for _, c := range p.ClosedRefunds { // also one on another payment of the sale
+		d := decided[c.RefundID]
+		if seen[c.RefundID] || d != closedRefunded && d != closedNotRefunded {
+			continue
+		}
+		seen[c.RefundID] = true
+		if t.book.blobs == nil {
+			list = append(list, older{openRefund{ID: c.RefundID}, true, false})
+			continue
+		}
+		o, open, err := t.book.find(c.RefundID)
+		switch {
+		case err != nil:
+			return nil, false
+		case d == closedRefunded:
+			if open {
+				t.book.end(c.RefundID)
+			}
+		default:
+			o.ID = c.RefundID
+			list = append(list, older{o, true, open})
+		}
+	}
+	for _, o := range t.others {
+		named := func(id string) bool { return id == o.ID || o.blob != "" && openBlobName(id) == o.blob }
+		if !slices.ContainsFunc(p.ClosedRefunds, func(c closedRefund) bool { return seen[c.RefundID] && named(c.RefundID) }) {
+			list = append(list, older{o, false, true})
+		}
+	}
+	return list, true
+}
+
+// onItsWay: the last try of o was so short ago that its request may still
+// arrive at Stripe.
+func (b refundBook) onItsWay(o openRefund, now int64) bool {
+	last := max(o.At, o.Last)
+	if last > now { // the till's clock was ahead then: wait from now on
+		o.At, o.Last = min(o.At, now), now
+		if err := b.write(o); err != nil {
+			logf("stripe: cannot correct the time of an open refund (%v)", err)
+		}
+		return true
+	}
+	return last > 0 && now-last < inFlight
+}
+
+// settleOlder settles the older refunds against Stripe's lists. blocked: one was
+// made or may still be, so the new refund is not sent. refs are the payments of
+// the new refund.
+func settleOlder(api stripeAPI, p eventPayload, refs []string, t *refundTry) (blocked bool) {
+	list, ok := olderRefunds(p, t)
+	if !ok {
+		logf("stripe: a closed refund's record cannot be read, nothing sent")
+		return true
+	}
+	if len(list) == 0 {
+		return false
+	}
+	lists := map[string][]refundRow{}
+	read := func(pi string) []refundRow {
+		if _, known := lists[pi]; !known {
+			lists[pi], _, _ = listRefunds(api, pi)
+		}
+		return lists[pi]
+	}
+	for _, pi := range refs { // a repeat is answered from its own refund, by findRefund
+		if slices.ContainsFunc(read(pi), func(r refundRow) bool { return t.rec.ID != "" && madeBy(r, t.rec, pi) != "" }) {
+			t.earlier = true
+			return false
+		}
+	}
+	now := nowFn().Unix()
+	for _, o := range list {
+		if t.siblingReversal(o.openRefund) {
+			continue // findRefund looks for it
+		}
+		pis := o.PIs
+		if len(pis) == 0 {
+			pis = refs
+		}
+		failed := false // Stripe shows it as failed or canceled: over
+		for _, pi := range pis {
+			rows := read(pi)
+			if rows == nil {
+				logf("stripe: an older refund on %s is not settled and Stripe's list cannot be read, nothing sent", maskRef(pi))
+				return true
+			}
+			var total, unmarked int64
+			made := false
+			for _, r := range rows {
+				gone := refundVerdict(r.Status) == declineRefundDenied
+				ours := madeBy(r, o.openRefund, pi) != ""
+				failed = failed || ours && gone
+				if gone {
+					continue
+				}
+				total += r.Amount
+				if r.Metadata[refundMetaKey] == "" {
+					unmarked += r.Amount
+				}
+				made = made || ours && !o.told(r.ID, t.rec.ID)
+			}
+			booked := p.booked(pi)
+			switch {
+			case made && (o.notRefunded || booked != total):
+				logf("stripe: an older refund on %s was made or is pending at Stripe and the till has not booked it: nothing sent. Check the payment in Stripe's Dashboard before the customer gets any other money", maskRef(pi))
+				return true
+			case o.notRefunded && (booked >= 0 && total > booked || booked < 0 && unmarked > 0):
+				logf("stripe: a refund was closed as not refunded, but Stripe shows money on %s that nobody here explains: nothing sent. Check the payment in Stripe's Dashboard", maskRef(pi))
+				return true
+			}
+		}
+		if !o.recorded || len(o.PIs) == 0 && !o.notRefunded {
+			continue // a record on an unknown payment stays; it must not stop the shop
+		}
+		if !failed && t.book.onItsWay(o.openRefund, now) {
+			logf("stripe: an older refund was tried less than %d minutes ago and may still arrive: nothing sent", inFlight/60)
+			return true
+		}
+		t.book.end(o.ID)
+	}
+	return false
+}
+
+// tapSettleOlder is settleOlder on the broker path. The broker gives no list,
+// only the total of the payment, so the total before the older refund is
+// compared with the total now. When it cannot be read nothing is sent, also not
+// a first refund: without its total it could never be settled itself (every
+// ut-cloud version with a broker answers refunded_minor). done: another try of
+// this reversal was made.
+func tapSettleOlder(b brokerAPI, p eventPayload, t refundTry, amount int64) (done bool, reason string) {
+	if t.earlier && t.rec.Sent || t.rec.ID == "" {
+		return false, "" // the cloud finds this id's own refund
+	}
+	if p.Reversal && p.AuthorizeRequestID != "" {
+		t.reversal = "reversal:" + p.AuthorizeRequestID
+	}
+	list, ok := olderRefunds(p, &t)
+	if !ok {
+		logf("stripe_tap: a closed refund's record cannot be read, nothing sent")
+		return false, declineRefundNotSent
+	}
+	now, ok := tapRefunded(b)
+	if !ok {
+		logf("stripe_tap: cannot read what is refunded so far, nothing sent")
+		return false, declineRefundNotSent
+	}
+	booked, clock := p.booked(t.rec.PIs[0]), nowFn().Unix()
+	for _, o := range list {
+		if o.blob != "" || o.told(takenAll, t.rec.ID) {
+			continue // damaged: on an unknown payment; told: the till has booked it
+		}
+		if o.Taken[takenAll] == t.rec.ID {
+			return false, errOutcomeUnknown // an older version may have approved this very id
+		}
+		if t.siblingReversal(o.openRefund) {
+			if o.Before != nil && now-*o.Before >= amount {
+				return true, ""
+			}
+			continue // the whole payment again: Stripe refuses more than is left
+		}
+		elsewhere := len(o.PIs) > 0 && !slices.Contains(o.PIs, t.rec.PIs[0])
+		notMade := now == 0 || o.Before != nil && now <= *o.Before
+		if o.Void && booked < 0 {
+			notMade = true // shown before; the total has grown by later refunds
+		}
+		if elsewhere || !notMade && now != booked && !(o.notRefunded && o.Before == nil && now < booked) ||
+			o.notRefunded && booked >= 0 && now > booked {
+			logf("stripe_tap: an older refund was made or cannot be ruled out, and the till has not booked it: nothing sent. Check the payment in Stripe's Dashboard before the customer gets any other money")
+			return false, declineRefundNotSent
+		}
+		if !o.recorded {
+			continue
+		}
+		if notMade && t.book.onItsWay(o.openRefund, clock) {
+			logf("stripe_tap: an older refund was tried less than %d minutes ago and may still arrive: nothing sent", inFlight/60)
+			return false, declineRefundNotSent
+		}
+		o.Void = true
+		if t.book.write(o.openRefund) != nil {
+			return false, declineRefundNotSent
+		}
+	}
+	rec := t.rec
+	rec.Amount, rec.Sent, rec.Before = amount, true, &now
+	if t.book.write(rec) != nil {
+		return false, declineRefundNotSent
+	}
+	return false, ""
+}
