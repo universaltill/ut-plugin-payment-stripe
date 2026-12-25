@@ -44,6 +44,19 @@ func TestABookedTotalExplainsAnOlderRefund(t *testing.T) {
 	}
 }
 
+// The till has booked more than Stripe shows: the two do not agree, so the made
+// refund is not explained.
+func TestMoreBookedThanStripeShowsBlocks(t *testing.T) {
+	for _, closed := range [][]string{nil, {"evt-1=not_refunded"}} {
+		s := made500(t, "direct")
+		for _, booked := range []int64{501, 1000} {
+			if reason := s.refund(askRefund("evt-2", 100, booked, closed...)); reason != "refund_not_sent" || s.paid() != 500 {
+				t.Errorf("%q, booked %d: told %q, paid %d", closed, booked, reason, s.paid())
+			}
+		}
+	}
+}
+
 // A refund that is pending at Stripe, or not finished, is not explained by a total.
 func TestABookedTotalWithAPendingRefundBlocks(t *testing.T) {
 	for _, status := range []string{"pending", "requires_action", "a_new_word", ""} {

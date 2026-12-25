@@ -158,7 +158,7 @@ counted it. What unblocks it:
 |---|---|
 | v0.45.1 and older | Not on the till: it does not tell the plugin what a manager decided or what it has booked. Refund the rest in the Stripe Dashboard. |
 | a till that sends `closed_refunds` (universal-till PR 3139 and its follow-up, in no release on 2026-12-25) | The manager chooses **Refunded** for the first one. **Not refunded** is checked with Stripe on every refund. It does not unblock a refund that Stripe shows as made, unless the next row applies. |
-| a till that sends `original_payments[].refunded_amount` (same) | Once the till has booked exactly what Stripe shows as refunded on that payment, also without a decision, and from v1.16.4 also after **Not refunded** when nothing is pending there. When Stripe shows more, it stays blocked. |
+| a till that sends `original_payments[].refunded_amount` (same) | Once the till has booked exactly what Stripe shows as refunded on that payment, also without a decision, and from v1.16.4 also after **Not refunded** when nothing is pending there. When Stripe shows more, it stays blocked. Tap to Pay sees only the total, not whether a refund is pending. |
 
 Rules:
 

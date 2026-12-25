@@ -1,6 +1,6 @@
 # Review record: the booked total explains an older refund (v1.16.4)
 
-**Independent review: pending.** On top of PR 35 (v1.16.3). Tested only against fakes; no Stripe account was used.
+**Independent review: approved at `424cfd3`; after it one test, one README sentence and this record changed.** On top of PR 35 (v1.16.3). Tested only against fakes; no Stripe account was used.
 
 The till changes its question: a manager types the total that the provider shows as refunded for the whole sale. When it equals what the till has recorded, the till closes the unclear refund as `not_refunded`, also when that refund was made and is already booked under another id. v1.16.3 then refused every later card refund of the sale.
 
@@ -9,6 +9,7 @@ The till changes its question: a manager types the total that the provider shows
 | `refunded_amount` is Stripe's total, nothing pending | `refund_not_sent` | sent |
 | the same, a refund on that payment is pending or not finished | `refund_not_sent` | `refund_not_sent` |
 | Stripe shows more than `refunded_amount` | `refund_not_sent` | `refund_not_sent` |
+| the till has booked more than Stripe shows, refund on the reader | `refund_not_sent` | `refund_not_sent` |
 | no `refunded_amount` (till v0.45.1) | `refund_not_sent` | `refund_not_sent` |
 | made by Tap to Pay and **pending**, total booked, then a refund on the reader | sent | `refund_not_sent` |
 
@@ -36,8 +37,8 @@ both booked: "refund_not_sent", map[pi_A:500 pi_B:300]
 booked, but pending: told "", paid 100 on the reader and 500 by tap, want "refund_not_sent", 0 and 500
 ```
 
-The broker path passed before the change. Mutations of the new lines: 11, all fail a test.
+The broker path passed before the change. Mutations of the new lines: 11, all fail a test. The review found one more that survived (booked more than Stripe shows); `TestMoreBookedThanStripeShowsBlocks` fails on it now.
 
 Not run: real Stripe, a till that sends `refunded_amount`.
 
-Merging to `main` tags v1.16.4 and publishes it by itself.
+Merging to `main` tags v1.16.4 and publishes it by itself. The base of this PR is `main` and it holds all commits of PR 34 and PR 35, so merging this one alone is enough: v1.16.2 and v1.16.3 are never tagged or published. Do not merge PR 34 or PR 35 on its own before it.
