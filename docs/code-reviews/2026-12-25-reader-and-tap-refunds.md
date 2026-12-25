@@ -1,6 +1,6 @@
 # Review record: reader and Tap to Pay refunds of one sale (v1.16.3)
 
-**Independent review: pending.** Follow-up of PR 34 (v1.16.2, approved at `b084160`), on top of its branch. Tested only against fakes; no Stripe account was used.
+**Independent review: approved at `a506d73`; after it only text changed.** Follow-up of PR 34 (v1.16.2, approved at `b084160`), on top of its branch. Tested only against fakes; no Stripe account was used.
 
 | | Before (v1.16.2; the first row also v1.16.1) | Now |
 |---|---|---|
@@ -37,4 +37,4 @@ Mutations of the new lines: 28. Three survive and change nothing that is sent.
 
 Not run: real Stripe, a till with `closed_refunds`.
 
-Merging to `main` tags v1.16.3 and publishes it by itself. PR 34 comes first.
+Merging to `main` tags v1.16.3 and publishes it by itself. The base of this PR is `main` and it holds all commits of PR 34, so merging this one alone is enough: v1.16.2 is never tagged or published. Do not merge PR 34 on its own before it.

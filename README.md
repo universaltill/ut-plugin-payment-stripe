@@ -138,6 +138,13 @@ What to do (till v0.45.0):
      goes through, and then the other method is free too.
    - When it was made, only the table below helps.
 
+   **An older tap refund of several cards that was never made, till v0.45.1:** refund one
+   card at a time with Tap to Pay, 10 minutes or more after the older one. The first try
+   is refused (`refund_not_sent`) and clears that card; the refund to the **other** card
+   then goes through. With more cards, each one but the last is refused once. After that
+   the refused card can be refunded again, and the reader works too. Trying the same card
+   twice does not help.
+
    **Do not pay cash on top.** `refund_not_sent` here means that the customer may already
    have the money of the first refund. Look at the payment in the Stripe Dashboard.
 
