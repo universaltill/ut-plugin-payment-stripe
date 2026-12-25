@@ -532,3 +532,407 @@ func TestAReversalRetriedByAManagerIsTheSameRefund(t *testing.T) {
 		}
 	}
 }
+
+// ---- review of PR 34 ----
+
+func onPI(p eventPayload, pi string) eventPayload {
+	p.OriginalPayments = append([]origPayment{}, p.OriginalPayments...)
+	p.OriginalPayments[0].TransactionRef = pi
+	return p
+}
+
+func ofSale(p eventPayload, sale string) eventPayload { p.OriginalSaleID = sale; return p }
+
+// S1: 500 went back to card A with a lost answer and was marked as handled; the
+// next refund of the sale goes to card B.
+func TestAnOlderRefundOnAnotherCardOfTheSaleBlocks(t *testing.T) {
+	for _, made := range []bool{true, false} {
+		at(t, closedAt)
+		api := newLedger(map[string]int64{"pi_A": 1250, "pi_B": 1250, "pi_C": 1250})
+		kv, links := memKV{}, linkStore{blobs: newFakeBlobs()}
+		links.blobs.put(marksSinceBlob, []byte("1")) // no look for unmarked refunds
+		api.script = []string{map[bool]string{true: "lost", false: "drop"}[made]}
+		refundSale(api, kv, links, askRefund("evt-1", 500, -1))
+		at(t, closedAt+60)
+		if _, reason := refundSale(api, kv, links, ofSale(onPI(askRefund("evt-9", 100, -1), "pi_C"), "sale-2")); reason != "" || api.gets != 0 {
+			t.Errorf("made %v: another sale: %q, %d lists read", made, reason, api.gets)
+		}
+		if _, reason := refundSale(api, kv, links, onPI(askRefund("evt-2", 500, -1), "pi_B")); reason != "refund_not_sent" {
+			t.Errorf("made %v: at once: %q", made, reason)
+		}
+		at(t, closedAt+20*60)
+		want := map[bool]string{true: "refund_not_sent", false: ""}[made]
+		if _, reason := refundSale(api, kv, links, onPI(askRefund("evt-2", 500, -1), "pi_B")); reason != want || made && api.refunded["pi_B"] != 0 {
+			t.Errorf("made %v: told %q, paid %v, want %q", made, reason, api.refunded, want)
+		}
+		if made {
+			if _, reason := refundSale(api, kv, links, onPI(askRefund("evt-3", 500, -1, "evt-1=refunded"), "pi_B")); reason != "" {
+				t.Errorf("the till counted it: %q", reason)
+			}
+		}
+	}
+}
+
+// A record of v1.16.1 has no sale. It is one of an unknown sale: it must not stop
+// the shop, so a refund on another payment is sent. A repeat writes the sale down.
+func TestARecordWithoutASale(t *testing.T) {
+	at(t, closedAt)
+	api := newLedger(map[string]int64{"pi_A": 1250, "pi_B": 1250})
+	kv, links := memKV{}, linkStore{blobs: newFakeBlobs()}
+	api.script = []string{"lost"}
+	refundSale(api, kv, links, ofSale(askRefund("evt-1", 500, -1), ""))
+	at(t, closedAt+20*60)
+	if _, reason := refundSale(api, kv, links, onPI(askRefund("evt-2", 100, -1), "pi_B")); reason != "" {
+		t.Errorf("another payment: %q", reason)
+	}
+	if _, reason := refundSale(api, kv, links, ofSale(onPI(askRefund("evt-5", 100, -1), "pi_B"), "")); reason != "" {
+		t.Errorf("another payment, and no sale here either: %q", reason)
+	}
+	if _, reason := refundSale(api, kv, links, askRefund("evt-3", 100, -1)); reason != "refund_not_sent" {
+		t.Errorf("the same payment: %q", reason)
+	}
+	api.getErr = 500
+	refundSale(api, kv, links, askRefund("evt-1", 500, -1))
+	api.getErr = 0
+	if _, reason := refundSale(api, kv, links, onPI(askRefund("evt-4", 100, -1), "pi_B")); reason != "refund_not_sent" {
+		t.Errorf("after a repeat the sale is known: %q", reason)
+	}
+}
+
+// S2: the till names no payment (the plugin knows it from the sale). Refunds of
+// other sales are none of its business.
+func TestASaleWithoutAReferenceIsNotStoppedByOtherSales(t *testing.T) {
+	at(t, closedAt)
+	api := newLedger(map[string]int64{"pi_A": 1250, "pi_B": 1250, "pi_C": 1250})
+	kv, links := memKV{}, linkStore{blobs: newFakeBlobs()}
+	links.blobs.put(marksSinceBlob, []byte("1")) // no look for unmarked refunds
+	links.add("sale-2", "pi_B", nowFn())
+	api.script = []string{"lost"}
+	refundSale(api, kv, links, askRefund("evt-1", 500, -1))
+	at(t, closedAt+20*60)
+	p := ofSale(askRefund("evt-2", 300, -1), "sale-2")
+	p.OriginalPayments = nil
+	api.script = []string{"lost"}
+	if _, reason := refundSale(api, kv, links, p); reason != "outcome_unknown" || api.refunded["pi_B"] != 300 || api.gets != 0 {
+		t.Errorf("told %q, paid %v, %d lists read", reason, api.refunded, api.gets)
+	}
+	// It is open now, and no business of a third sale.
+	if _, reason := refundSale(api, kv, links, ofSale(onPI(askRefund("evt-9", 100, -1), "pi_C"), "sale-3")); reason != "" || api.gets != 0 {
+		t.Errorf("a third sale: %q, %d lists read", reason, api.gets)
+	}
+	at(t, closedAt+40*60)
+	p.EventID = "evt-3"
+	if _, reason := refundSale(api, kv, links, p); reason != "refund_not_sent" || api.refunded["pi_B"] != 300 {
+		t.Errorf("its own older one: told %q, paid %v", reason, api.refunded)
+	}
+}
+
+// S3: a row that says nothing is not a list that shows nothing.
+func TestARowThatCannotBeReadIsNoProof(t *testing.T) {
+	for _, row := range []string{`null`, `{}`, `{"id":"re_1","amount":null,"status":"succeeded"}`, `{"id":"re_1","status":"succeeded"}`,
+		`{"amount":500,"status":"succeeded"}`, `{"id":"re_1","amount":0,"status":"succeeded"}`, `{"id":"re_1","amount":-500,"status":"succeeded"}`} {
+		at(t, closedAt)
+		api := newLedger(map[string]int64{"pi_A": 1250})
+		kv, links := memKV{}, linkStore{blobs: newFakeBlobs()}
+		api.script = []string{"lost"}
+		refundSale(api, kv, links, askRefund("evt-1", 500, -1))
+		at(t, closedAt+10*day)
+		posts := api.posts
+		for _, closed := range [][]string{nil, {"evt-1=not_refunded"}} {
+			if _, reason := refundSale(rowAPI{api, row}, kv, links, askRefund("evt-2", 300, -1, closed...)); reason != "refund_not_sent" || api.posts != posts {
+				t.Errorf("%s %q: told %q", row, closed, reason)
+			}
+		}
+		if _, reason := refundSale(rowAPI{api, row}, kv, links, askRefund("evt-1", 500, -1)); reason != "outcome_unknown" || api.posts != posts {
+			t.Errorf("%s, its own repeat: told %q", row, reason)
+		}
+	}
+}
+
+type rowAPI struct {
+	stripeAPI
+	row string
+}
+
+func (r rowAPI) call(method, path, form, idem string) ([]byte, int, bool) {
+	if method == "GET" {
+		return []byte(`{"object":"list","has_more":false,"data":[` + r.row + `]}`), 200, true
+	}
+	return r.stripeAPI.call(method, path, form, idem)
+}
+
+// legBroker is a till that binds every payment of a refund (v0.45.1 binds one
+// only, and refuses the calls of a split refund).
+type legBroker struct {
+	id     string
+	pis    []string // the payments of the running refund, in order
+	next   int
+	paid   map[string]int64
+	made   map[string]bool
+	drop   int // the next n refund calls get no answer and do nothing
+	lose   int // ... are done and get no answer
+	status int
+	refuse string // the code of every refund call, nothing done
+}
+
+func (b *legBroker) tapRequest() ([]byte, int32) { return nil, -2 }
+
+func (b *legBroker) providerCall(_, op string, body []byte) ([]byte, int32) {
+	var req struct {
+		Amount int64  `json:"amount_minor"`
+		PI     string `json:"payment_intent_id"`
+	}
+	_ = json.Unmarshal(body, &req)
+	if op == "session_status" {
+		b.status++
+		pi := req.PI
+		if pi == "" {
+			pi = b.pis[0]
+		}
+		for _, have := range b.pis {
+			if have == pi {
+				return fmt.Appendf(nil, `{"id":%q,"status":"succeeded","refunded_minor":%d}`, pi, b.paid[pi]), 1
+			}
+		}
+		return []byte(`{"error":{"code":"foreign_payment"}}`), 1
+	}
+	if b.refuse != "" {
+		return []byte(`{"error":{"code":"` + b.refuse + `"}}`), 1
+	}
+	pi := b.pis[b.next%len(b.pis)]
+	b.next++
+	if b.drop > 0 {
+		b.drop--
+		return []byte(`{"error":{"code":"offline"}}`), 1
+	}
+	if key := b.id + pi; !b.made[key] {
+		b.made[key] = true
+		b.paid[pi] += req.Amount
+	}
+	if b.lose > 0 {
+		b.lose--
+		return []byte(`{"error":{"code":"offline"}}`), 1
+	}
+	return []byte(`{"refund_id":"re_1","status":"succeeded"}`), 1
+}
+
+func (b *legBroker) refund(book refundBook, p eventPayload) string {
+	b.id, b.next, b.pis = p.EventID, 0, nil
+	for _, o := range p.OriginalPayments {
+		b.pis = append(b.pis, o.TransactionRef)
+	}
+	_, reason := tapRefund(b, book, p)
+	return reason
+}
+
+func splitTap(id string, a, b int64, closed ...string) eventPayload {
+	p := askRefund(id, a+b, -1, closed...)
+	p.OriginalPayments = []origPayment{askLeg("pi_A", 1250, a), askLeg("pi_B", 1250, b)}
+	return p
+}
+
+func newLegBroker() *legBroker { return &legBroker{paid: map[string]int64{}, made: map[string]bool{}} }
+
+// S4: one damaged record in the shop, and an older split refund.
+func TestASplitTapRefundIsNotBlockedWithoutEnd(t *testing.T) {
+	at(t, closedAt)
+	b, book := newLegBroker(), newBook()
+	book.blobs.put(openRefundBlob+"0123", []byte("{broken"))
+	if reason := b.refund(book, splitTap("evt-0", 100, 100)); reason != "" || b.status != 0 {
+		t.Errorf("a damaged record somewhere: %q, %d status calls", reason, b.status)
+	}
+	for _, closed := range [][]string{nil, {"evt-1=not_refunded"}} {
+		b, book = newLegBroker(), newBook()
+		at(t, closedAt)
+		b.drop = 1
+		if reason := b.refund(book, splitTap("evt-1", 500, 300)); reason != "outcome_unknown" {
+			t.Fatalf("setup: %q", reason)
+		}
+		if reason := b.refund(book, splitTap("evt-2", 500, 300, closed...)); reason != "refund_not_sent" {
+			t.Errorf("%q: at once: %q", closed, reason)
+		}
+		at(t, closedAt+20*60)
+		if reason := b.refund(book, splitTap("evt-3", 400, 200, closed...)); reason != "" || b.paid["pi_A"] != 400 || b.paid["pi_B"] != 200 {
+			t.Errorf("%q: never made: %q, paid %v", closed, reason, b.paid)
+		}
+		if reason := b.refund(book, splitTap("evt-4", 100, 100, closed...)); reason != "" {
+			t.Errorf("%q: and the next one: %q", closed, reason)
+		}
+		b, book = newLegBroker(), newBook()
+		at(t, closedAt)
+		b.lose = 1
+		b.refund(book, splitTap("evt-1", 500, 300))
+		at(t, closedAt+20*60)
+		for _, id := range []string{"evt-2", "evt-3"} {
+			if reason := b.refund(book, splitTap(id, 400, 200, closed...)); reason != "refund_not_sent" || b.paid["pi_A"] != 500 || b.paid["pi_B"] != 0 {
+				t.Errorf("%q: half of it was made: %q, paid %v", closed, reason, b.paid)
+			}
+		}
+		if reason := b.refund(book, splitTap("evt-5", 400, 200, "evt-1=refunded")); reason != "" {
+			t.Errorf("counted by the till: %q", reason)
+		}
+	}
+}
+
+// Today's till binds one payment. An older split, or one on another card, is
+// cleared one payment at a time, by a refund to each card.
+func TestAnOlderTapRefundIsClearedCardByCard(t *testing.T) {
+	b, book := newLegBroker(), newBook()
+	at(t, closedAt)
+	b.drop = 1
+	b.refund(book, splitTap("evt-1", 500, 300))
+	at(t, closedAt+20*60)
+	if reason := b.refund(book, askRefund("evt-2", 100, -1)); reason != "refund_not_sent" {
+		t.Errorf("card B cannot be read: %q", reason)
+	}
+	if reason := b.refund(book, onPI(askRefund("evt-3", 100, -1), "pi_B")); reason != "" {
+		t.Errorf("card A was cleared, card B can be read now: %q", reason)
+	}
+	if reason := b.refund(book, askRefund("evt-4", 100, -1)); reason != "" {
+		t.Errorf("both cleared: %q", reason)
+	}
+	// S1 on this path: made on card A, then card B.
+	b, book = newLegBroker(), newBook()
+	at(t, closedAt)
+	b.lose = 1
+	b.refund(book, askRefund("evt-1", 500, -1))
+	at(t, closedAt+20*60)
+	if reason := b.refund(book, onPI(askRefund("evt-2", 500, -1), "pi_B")); reason != "refund_not_sent" || b.paid["pi_B"] != 0 {
+		t.Errorf("another card of the sale: %q, paid %v", reason, b.paid)
+	}
+	if reason := b.refund(book, ofSale(onPI(askRefund("evt-3", 500, -1), "pi_C"), "sale-2")); reason != "" {
+		t.Errorf("another sale: %q", reason)
+	}
+}
+
+// A tap refund that names no payment was never sent (the till binds none), so it
+// says nothing about other sales.
+func TestATapRecordWithoutAPaymentStopsNoOtherSale(t *testing.T) {
+	at(t, closedAt)
+	b, book := newLegBroker(), newBook()
+	b.paid["pi_A"] = 400
+	book.write(openRefund{ID: "evt-0", Broker: true, Sale: "sale-9", Amount: 100, At: closedAt - day})
+	if reason := b.refund(book, askRefund("evt-1", 100, -1)); reason != "" {
+		t.Errorf("another sale: %q", reason)
+	}
+	book.write(openRefund{ID: "evt-2", Broker: true, Sale: "sale-1", Amount: 100, At: closedAt - day})
+	if reason := b.refund(book, askRefund("evt-3", 100, -1)); reason != "refund_not_sent" {
+		t.Errorf("its own sale: %q", reason)
+	}
+}
+
+// Of an older split the first half was made, and the total before it is known
+// for one payment only: it proves nothing about the other.
+func TestABrokerTotalOfOnePaymentProvesNothingOfAnother(t *testing.T) {
+	at(t, closedAt)
+	b, book := newLegBroker(), newBook()
+	before := int64(500)
+	b.paid["pi_A"], b.paid["pi_B"] = 500, 300
+	book.write(openRefund{ID: "evt-1", Broker: true, Sale: "sale-1", PIs: []string{"pi_A", "pi_B"}, Before: &before, At: closedAt - day})
+	if reason := b.refund(book, splitTap("evt-2", 100, 100)); reason != "refund_not_sent" {
+		t.Errorf("told %q", reason)
+	}
+	// A broker that answers about another payment than the one asked.
+	if _, ok := tapRefunded(&cloudBroker{}, "pi_B"); ok {
+		t.Error("the total of pi_A was taken for pi_B")
+	}
+}
+
+// A repeat of a split refund whose answer was lost stays unknown, whatever else
+// is open and whatever refuses it now.
+func TestARepeatOfASplitTapRefundStaysUnknown(t *testing.T) {
+	at(t, closedAt)
+	b, book := newLegBroker(), newBook()
+	b.lose = 1
+	b.refund(book, splitTap("evt-1", 500, 300))
+	book.write(openRefund{ID: "evt-0", Broker: true, Sale: "sale-1", PIs: []string{"pi_C"}, At: closedAt})
+	b.refuse = "not_onboarded"
+	if reason := b.refund(book, splitTap("evt-1", 500, 300)); reason != "outcome_unknown" {
+		t.Errorf("refused: %q", reason)
+	}
+	b.refuse = ""
+	if reason := b.refund(book, splitTap("evt-1", 500, 300)); reason != "" || b.paid["pi_A"] != 500 || b.paid["pi_B"] != 300 {
+		t.Errorf("%q, paid %v", reason, b.paid)
+	}
+}
+
+// Nothing else makes the plugin look: no record, and long after the update.
+func TestADecisionAloneMakesItLook(t *testing.T) {
+	at(t, closedAt)
+	api := newLedger(map[string]int64{"pi_A": 1250})
+	kv, links := memKV{}, linkStore{blobs: newFakeBlobs()}
+	links.blobs.put(marksSinceBlob, []byte("1"))
+	api.oldRefund("pi_A", 100, closedAt-day)
+	if _, reason := refundSale(api, kv, links, askRefund("evt-2", 300, 0, "evt-1=not_refunded")); reason != "refund_not_sent" || api.posts != 0 {
+		t.Errorf("told %q, %d sent", reason, api.posts)
+	}
+}
+
+// S5.1: till v0.45.1 sends no decision. An older open tap refund, then a split.
+func TestASplitTapRefundBesideAnOlderOneSendsNothing(t *testing.T) {
+	at(t, closedAt)
+	b, book := newLegBroker(), newBook()
+	b.lose = 1
+	b.refund(book, askRefund("evt-1", 500, -1))
+	for _, now := range []int64{closedAt + 60, closedAt + 20*60, closedAt + 10*day} {
+		at(t, now)
+		b.next = 0
+		if reason := b.refund(book, splitTap("evt-2", 400, 200)); reason != "refund_not_sent" || b.next != 0 || b.paid["pi_A"] != 500 || b.paid["pi_B"] != 0 {
+			t.Errorf("told %q, %d refund calls, paid %v", reason, b.next, b.paid)
+		}
+	}
+}
+
+// S5.2: Stripe answers 200 and there is no list in it.
+func TestAnAnswerWithoutAListIsNotRead(t *testing.T) {
+	for _, body := range []string{`{}`, `{"data":null}`, `{"object":"list","has_more":false}`} {
+		at(t, closedAt)
+		api := newLedger(map[string]int64{"pi_A": 1250})
+		kv, links := memKV{}, linkStore{blobs: newFakeBlobs()}
+		api.script = []string{"lost"}
+		refundSale(api, kv, links, askRefund("evt-1", 500, -1))
+		at(t, closedAt+10*day)
+		posts := api.posts
+		for _, closed := range [][]string{nil, {"evt-1=not_refunded"}} {
+			if _, reason := refundSale(bodyAPI{api, body}, kv, links, askRefund("evt-2", 300, -1, closed...)); reason != "refund_not_sent" || api.posts != posts {
+				t.Errorf("%s %q: told %q", body, closed, reason)
+			}
+		}
+		if _, reason := refundSale(bodyAPI{api, body}, kv, links, askRefund("evt-1", 500, -1)); reason != "outcome_unknown" || api.posts != posts {
+			t.Errorf("%s, its own repeat: told %q", body, reason)
+		}
+	}
+}
+
+type bodyAPI struct {
+	stripeAPI
+	list string
+}
+
+func (b bodyAPI) call(method, path, form, idem string) ([]byte, int, bool) {
+	if method == "GET" {
+		return []byte(b.list), 200, true
+	}
+	return b.stripeAPI.call(method, path, form, idem)
+}
+
+// S5.3: the older tap refund was shown as not made, and later there is money at
+// Stripe that the till has not booked. The decision is checked on every call.
+func TestATapRefundShownAsNotMadeIsCheckedAgain(t *testing.T) {
+	at(t, closedAt)
+	b, book := newLegBroker(), newBook()
+	b.drop = 1
+	b.refund(book, askRefund("evt-1", 500, 0))
+	at(t, closedAt+20*60)
+	if reason := b.refund(book, askRefund("evt-2", 300, 0, "evt-1=not_refunded")); reason != "" {
+		t.Fatalf("not made: %q", reason)
+	}
+	if reason := b.refund(book, askRefund("evt-3", 100, 300, "evt-1=not_refunded")); reason != "" {
+		t.Fatalf("all that Stripe shows is booked: %q", reason)
+	}
+	b.paid["pi_A"] += 500 // it turns up after all
+	b.next = 0
+	if reason := b.refund(book, askRefund("evt-4", 100, 400, "evt-1=not_refunded")); reason != "refund_not_sent" || b.next != 0 {
+		t.Errorf("told %q", reason)
+	}
+}

@@ -63,6 +63,9 @@ type openRefund struct {
 	// Last try: a request may still be on its way (0: At, before v1.16.2).
 	Last int64    `json:"last,omitempty"`
 	PIs  []string `json:"pis,omitempty"` // empty: not known
+	// Sale is the sale it gives money back for ("" before v1.16.2, or not known):
+	// a new refund on another card of that sale has to wait for it too.
+	Sale string `json:"sale,omitempty"`
 	// Broker refunds: Stripe's list cannot be read there, so the total that was
 	// refunded before (nil: not readable) is compared with the total now.
 	Broker bool   `json:"broker,omitempty"`
@@ -75,6 +78,8 @@ type openRefund struct {
 	// Void: the total showed that this broker refund was not made. It stays,
 	// because the total cannot show that again after later refunds.
 	Void bool `json:"void,omitempty"`
+	// Clear: the same, for some of its payments so far.
+	Clear []string `json:"clear,omitempty"`
 	// Settled: the result is certain. Written before the record is deleted, so
 	// that one that cannot be deleted is not taken for an open refund.
 	Settled bool `json:"settled,omitempty"`
@@ -236,9 +241,9 @@ func (b refundBook) isOpen(id string) (bool, error) {
 	return open, err
 }
 
-// others lists the other open refunds that may be on one of rec's payments. A
-// record that cannot be read is one on an unknown payment: it must not stop
-// every refund of the shop.
+// others lists the other open refunds that may be on one of rec's payments or
+// belong to its sale. A record that cannot be read, or that names no payment, is
+// one on an unknown payment: it must not stop every refund of the shop.
 func (b refundBook) others(rec openRefund) (out []openRefund, err error) {
 	names, err := b.blobs.list()
 	if err != nil {
@@ -247,7 +252,8 @@ func (b refundBook) others(rec openRefund) (out []openRefund, err error) {
 	seen := map[string]bool{rec.ID: true}
 	add := func(o openRefund) {
 		same := slices.ContainsFunc(o.PIs, func(pi string) bool { return slices.Contains(rec.PIs, pi) })
-		if !seen[o.ID] && !o.Settled && !o.Void && o.Broker == rec.Broker && (same || len(o.PIs) == 0 || len(rec.PIs) == 0) {
+		same = same || len(o.PIs) == 0 && !o.Broker || rec.Sale != "" && o.Sale == rec.Sale
+		if !seen[o.ID] && !o.Settled && !o.Void && o.Broker == rec.Broker && same {
 			out = append(out, o)
 		}
 		seen[o.ID] = true
@@ -293,6 +299,7 @@ func (b refundBook) begin(rec openRefund) (refundTry, string) {
 		if len(old.PIs) == 0 { // from v1.14.1's list, or damaged
 			old.PIs, old.Broker = rec.PIs, rec.Broker
 		}
+		old.Sale = firstNonEmpty(old.Sale, rec.Sale)
 		rec = old
 		rec.Last = now
 		if err := b.write(rec); err != nil { // a full store does not stop the retry
@@ -358,7 +365,7 @@ func (b refundBook) run(rec openRefund, do func(t refundTry) (refID, decline str
 
 // newOpenRefund is the record of p, with the payments core named.
 func newOpenRefund(p eventPayload) openRefund {
-	o := openRefund{ID: p.EventID}
+	o := openRefund{ID: p.EventID, Sale: p.OriginalSaleID}
 	for _, l := range p.OriginalPayments {
 		if l.TransactionRef != "" && !slices.Contains(o.PIs, l.TransactionRef) {
 			o.PIs = append(o.PIs, l.TransactionRef)
@@ -405,14 +412,15 @@ func refundVerdict(status string) string {
 }
 
 // listRefunds reads Stripe's list of refunds of pi. nil: it cannot be read, or
-// not all of it.
+// not all of it. A row without an id or an amount is one that cannot be read.
 func listRefunds(api stripeAPI, pi string) (rows []refundRow, status int, ok bool) {
 	body, status, ok := api.call("GET", "/v1/refunds?limit=100&payment_intent="+url.QueryEscape(pi), "", "")
 	var list struct {
 		Data *[]refundRow `json:"data"`
 		More bool         `json:"has_more"`
 	}
-	if !ok || status != 200 || json.Unmarshal(body, &list) != nil || list.Data == nil || list.More {
+	if !ok || status != 200 || json.Unmarshal(body, &list) != nil || list.Data == nil || list.More ||
+		slices.ContainsFunc(*list.Data, func(r refundRow) bool { return r.ID == "" || r.Amount <= 0 }) {
 		return nil, status, ok
 	}
 	return append([]refundRow{}, *list.Data...), status, ok

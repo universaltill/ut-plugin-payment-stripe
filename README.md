@@ -113,9 +113,19 @@ What to do (till v0.45.0):
 
    | Stripe shows the first refund as | The new refund, whatever its amount |
    |---|---|
-   | not made (or failed, canceled), and 10 minutes have passed since it was last tried | is sent |
+   | not made (or failed, canceled), and 10 minutes have passed since it was last tried | is sent, any amount, also without a decision |
    | made or pending | is **not sent** (`refund_not_sent`) |
    | unknown: Stripe cannot be asked, or it was tried less than 10 minutes ago | is **not sent** (`refund_not_sent`): try again later |
+
+   This also holds for a refund to **another card of the same sale**. Only a refund that
+   v1.16.1 or older left open does not count there: its record does not name the sale, and
+   it must not stop other sales. If one was left unknown before the update, look in the
+   Dashboard before you refund to another card.
+
+   Tap to Pay on iPhone: the till lets the plugin read only the card that is refunded. An
+   open refund on another card of the sale blocks until the next refund to that other card,
+   which asks for its total. An open refund of several cards is cleared the
+   same way, card by card, when it was never made.
 
    **Do not pay cash on top.** `refund_not_sent` here means that the customer may already
    have the money of the first refund. Look at the payment in the Stripe Dashboard.

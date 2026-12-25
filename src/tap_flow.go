@@ -272,15 +272,13 @@ func tapRefund(b brokerAPI, book refundBook, p eventPayload) (refundID, decline 
 	rec.Broker = true
 	return book.run(rec, func(t refundTry) (first, decline string) {
 		earlier := t.earlier
-		if len(amounts) == 1 && len(rec.PIs) == 1 {
-			if done, reason := tapSettleOlder(b, p, t, amounts[0]); done || reason != "" {
+		if len(rec.PIs) > 0 {
+			if done, reason := tapSettleOlder(b, p, t, amounts[0], rec.PIs); done || reason != "" {
 				return rec.PIs[0], reason
 			}
-			earlier = t.earlier && t.rec.Sent
-		} else if !t.earlier && (len(t.others) > 0 || p.ClosedRefunds.any("not_refunded")) {
-			// One total cannot settle several payments.
-			logf("stripe_tap: an older refund is not settled, nothing sent")
-			return "", declineRefundNotSent
+			if len(rec.PIs) == 1 {
+				earlier = t.earlier && t.rec.Sent
+			}
 		}
 		for i, amt := range amounts {
 			body, _ := json.Marshal(map[string]int64{"amount_minor": amt})
@@ -303,13 +301,19 @@ func tapRefund(b brokerAPI, book refundBook, p eventPayload) (refundID, decline 
 	})
 }
 
-// tapRefunded asks the broker how much of the bound payment is refunded.
-func tapRefunded(b brokerAPI) (minor int64, ok bool) {
-	raw, rc := b.providerCall("stripe", "session_status", []byte("{}"))
+// tapRefunded asks the broker how much of a payment is refunded: "" = the one
+// the call is bound to. The till refuses the name of one it is not bound to.
+func tapRefunded(b brokerAPI, pi string) (minor int64, ok bool) {
+	ask := []byte("{}")
+	if pi != "" {
+		ask, _ = json.Marshal(map[string]string{"payment_intent_id": pi})
+	}
+	raw, rc := b.providerCall("stripe", "session_status", ask)
 	var st struct {
+		ID       string `json:"id"`
 		Refunded *int64 `json:"refunded_minor"`
 	}
-	if rc < 0 || brokerErrorCode(raw) != "" || json.Unmarshal(raw, &st) != nil || st.Refunded == nil {
+	if rc < 0 || brokerErrorCode(raw) != "" || json.Unmarshal(raw, &st) != nil || st.Refunded == nil || pi != "" && st.ID != pi {
 		return 0, false
 	}
 	return *st.Refunded, true

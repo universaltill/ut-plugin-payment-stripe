@@ -44,10 +44,6 @@ func (c *closedRefunds) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-func (c closedRefunds) any(decision string) bool {
-	return slices.ContainsFunc(c, func(r closedRefund) bool { return r.Decision == decision })
-}
-
 // booked is what the till has booked as refunded on pi, -1 when it does not say.
 func (p eventPayload) booked(pi string) int64 {
 	for _, o := range p.OriginalPayments {
@@ -210,13 +206,20 @@ func settleOlder(api stripeAPI, p eventPayload, refs []string, t *refundTry) (bl
 }
 
 // tapSettleOlder is settleOlder on the broker path. The broker gives no list,
-// only the total of the payment, so the total before the older refund is
-// compared with the total now. When it cannot be read nothing is sent, also not
-// a first refund: without its total it could never be settled itself (every
-// ut-cloud version with a broker answers refunded_minor). done: another try of
-// this reversal was made.
-func tapSettleOlder(b brokerAPI, p eventPayload, t refundTry, amount int64) (done bool, reason string) {
-	if t.earlier && t.rec.Sent || t.rec.ID == "" {
+// only the total of a payment, so the total before the older refund is compared
+// with the total now. When it cannot be read nothing is sent, also not a first
+// refund of one payment: without its total it could never be settled itself
+// (every ut-cloud version with a broker answers refunded_minor). done: another
+// try of this reversal was made.
+//
+// pays are the payments of the new refund. A till binds the call to one of them
+// (v0.45.1: a refund of several is not bound at all, every call is refused), so
+// the total of another payment is asked by name and may be refused. What was
+// shown as not made is noted per payment (Clear): an older refund of several
+// payments is then settled by one refund to each card.
+func tapSettleOlder(b brokerAPI, p eventPayload, t refundTry, amount int64, pays []string) (done bool, reason string) {
+	single := len(pays) == 1
+	if t.rec.ID == "" || t.earlier && (t.rec.Sent || !single) {
 		return false, "" // the cloud finds this id's own refund
 	}
 	if p.Reversal && p.AuthorizeRequestID != "" {
@@ -227,12 +230,28 @@ func tapSettleOlder(b brokerAPI, p eventPayload, t refundTry, amount int64) (don
 		logf("stripe_tap: a closed refund's record cannot be read, nothing sent")
 		return false, declineRefundNotSent
 	}
-	now, ok := tapRefunded(b)
-	if !ok {
-		logf("stripe_tap: cannot read what is refunded so far, nothing sent")
-		return false, declineRefundNotSent
+	totals := map[string]int64{} // -1: not readable
+	read := func(pi string) (int64, bool) {
+		if _, known := totals[pi]; !known {
+			name := pi
+			if single && pi == pays[0] {
+				name = "" // the one the call is bound to
+			}
+			totals[pi] = -1
+			if n, ok := tapRefunded(b, name); ok {
+				totals[pi] = n
+			}
+		}
+		return totals[pi], totals[pi] >= 0
 	}
-	booked, clock := p.booked(t.rec.PIs[0]), nowFn().Unix()
+	var now int64
+	if single {
+		if now, ok = read(pays[0]); !ok {
+			logf("stripe_tap: cannot read what is refunded so far, nothing sent")
+			return false, declineRefundNotSent
+		}
+	}
+	clock := nowFn().Unix()
 	for _, o := range list {
 		if o.blob != "" || o.told(takenAll, t.rec.ID) {
 			continue // damaged: on an unknown payment; told: the till has booked it
@@ -241,32 +260,55 @@ func tapSettleOlder(b brokerAPI, p eventPayload, t refundTry, amount int64) (don
 			return false, errOutcomeUnknown // an older version may have approved this very id
 		}
 		if t.siblingReversal(o.openRefund) {
-			if o.Before != nil && now-*o.Before >= amount {
+			if single && o.Before != nil && now-*o.Before >= amount {
 				return true, ""
 			}
 			continue // the whole payment again: Stripe refuses more than is left
 		}
-		elsewhere := len(o.PIs) > 0 && !slices.Contains(o.PIs, t.rec.PIs[0])
-		notMade := now == 0 || o.Before != nil && now <= *o.Before
-		if o.Void && booked < 0 {
-			notMade = true // shown before; the total has grown by later refunds
+		pis := o.PIs
+		if len(pis) == 0 {
+			pis = pays
 		}
-		if elsewhere || !notMade && now != booked && !(o.notRefunded && o.Before == nil && now < booked) ||
-			o.notRefunded && booked >= 0 && now > booked {
+		blocked := false
+		for _, pi := range pis {
+			cleared := slices.Contains(o.Clear, pi)
+			if cleared && !o.notRefunded {
+				continue
+			}
+			total, ok := read(pi)
+			booked := p.booked(pi)
+			before := o.Before
+			if len(o.PIs) > 1 {
+				before = nil // of which payment is not known
+			}
+			// cleared: shown before; the total has grown by later refunds.
+			notMade := total == 0 || before != nil && total <= *before || cleared
+			// After "not refunded" money that the till has not booked counts as this
+			// refund's, also when it was shown as not made before.
+			unbooked := o.notRefunded && booked >= 0 && total > booked
+			if !ok || unbooked || !notMade && total != booked && !(o.notRefunded && before == nil && total < booked) {
+				blocked = true
+				continue
+			}
+			if o.recorded && notMade && t.book.onItsWay(o.openRefund, clock) {
+				logf("stripe_tap: an older refund was tried less than %d minutes ago and may still arrive: nothing sent", inFlight/60)
+				return false, declineRefundNotSent
+			}
+			if !cleared {
+				o.Clear = append(o.Clear, pi)
+			}
+		}
+		o.Void = o.Void || !blocked
+		if o.recorded && t.book.write(o.openRefund) != nil {
+			return false, declineRefundNotSent
+		}
+		if blocked {
 			logf("stripe_tap: an older refund was made or cannot be ruled out, and the till has not booked it: nothing sent. Check the payment in Stripe's Dashboard before the customer gets any other money")
 			return false, declineRefundNotSent
 		}
-		if !o.recorded {
-			continue
-		}
-		if notMade && t.book.onItsWay(o.openRefund, clock) {
-			logf("stripe_tap: an older refund was tried less than %d minutes ago and may still arrive: nothing sent", inFlight/60)
-			return false, declineRefundNotSent
-		}
-		o.Void = true
-		if t.book.write(o.openRefund) != nil {
-			return false, declineRefundNotSent
-		}
+	}
+	if !single {
+		return false, ""
 	}
 	rec := t.rec
 	rec.Amount, rec.Sent, rec.Before = amount, true, &now
