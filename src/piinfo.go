@@ -43,6 +43,7 @@ type piInfo struct {
 	Tip        int64  // taken on the reader
 	RequestID  string // metadata ut_request_id: the till's authorize request
 	Hold       bool   // metadata ut_hold: made to be held
+	Declined   bool   // the last card was declined and Stripe waits for another
 }
 
 func parsePI(body []byte) (piInfo, bool) {
@@ -60,13 +61,15 @@ func parsePI(body []byte) (piInfo, bool) {
 			} `json:"tip"`
 		} `json:"amount_details"`
 		Metadata map[string]string `json:"metadata"`
+		Last     *struct{}         `json:"last_payment_error"`
 	}
 	if json.Unmarshal(body, &p) != nil || p.Status == "" {
 		return piInfo{}, false
 	}
 	info := piInfo{Status: cleanASCII(p.Status, 40), Currency: strings.ToLower(p.Currency), Amount: p.Amount,
 		Capturable: p.Capturable, Received: p.Received, Livemode: p.Livemode,
-		Tip: p.Details.Tip.Amount, RequestID: p.Metadata["ut_request_id"], Hold: p.Metadata["ut_hold"] == "1"}
+		Tip: p.Details.Tip.Amount, RequestID: p.Metadata["ut_request_id"], Hold: p.Metadata["ut_hold"] == "1",
+		Declined: p.Status == "requires_payment_method" && p.Last != nil}
 	var ch struct {
 		Created int64 `json:"created"`
 		Details struct {
