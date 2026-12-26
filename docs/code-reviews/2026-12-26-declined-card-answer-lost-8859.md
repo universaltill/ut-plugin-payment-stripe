@@ -1,6 +1,6 @@
 # Review record: a declined card whose answer was lost frees the sale (v1.16.5, ut-docs#8859)
 
-**Independent review: pending.** The first round, at 7001905, found that a reader which failed with `connection_error` counted as given up; fixed below.
+**Independent review: code approved at 8015884; after it only this record changed.** The first round, at 7001905, found that a reader which failed with `connection_error` counted as given up; fixed below.
 
 ## Why
 
@@ -26,8 +26,22 @@ It still only reads. A payment found by search or by the till's reference has no
 
 ## v0.46.0
 
-By reading, not run: it has no status question. Pay again calls the plugin again with the same request, and `settleEarlier` cancels the declined payment itself. So the lock is new with universal-till#3136.
+Run once in the test mode with v1.16.4: it does not lock. It has no status question. Pay again calls the plugin again with the same request, and `settleEarlier` cancels the declined payment itself. So the lock is new with universal-till#3136.
 
 ## Tests
 
-`src/status_declined_test.go`, red first. Not run yet: the Stripe test mode. Merging to `main` tags v1.16.5 and publishes it by itself.
+`src/status_declined_test.go`, red first.
+
+Stripe test mode, 2026-12-26, head 8015884, simulated reader, till at universal-till 009e17ae7:
+
+| Case | Result |
+|---|---|
+| Declined, answer lost, Pay again, then a good card | freed, then one charge |
+| The reader shows the declined payment again | stays locked; paid on the reader, booked once |
+| The action was cancelled at Stripe | freed, then one charge |
+| Accepted, answer lost, Pay again | booked once, no new payment |
+| The declined payment afterwards | `requires_payment_method`, nothing received, not cancelled |
+
+Real values: a declined card gives `failed` with `failure_code: card_declined`; `cancel_action` gives `action: null`. Pay again took about 4 seconds.
+
+Not run: `connection_error` (Stripe describes no way to simulate it, so only the fakes cover it) and a real reader. Merging to `main` tags v1.16.5 and publishes it by itself.
