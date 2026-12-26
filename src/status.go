@@ -29,8 +29,9 @@ const (
 	verdictNotFound  = "not_found"
 	verdictPending   = "pending"
 
-	// The lost capture or release may still be under way: a hold "stands" only
-	// when it still does after this wait. The till waits 10 s for the answer.
+	// What was lost may still be under way at Stripe: a hold "stands", and a
+	// card is "declined", only when that is still so after this wait. The till
+	// waits 10 s for the answer.
 	secondLook = 3 * time.Second
 )
 
@@ -49,7 +50,7 @@ func statusAnswer(api stripeAPI, kv kvStore, clk clock, p eventPayload, hostMode
 	m := verdict(verdictPending, "unsupported_kind")
 	switch p.Kind {
 	case kindAuthorize:
-		m = authorizeVerdict(api, kv, p, slip)
+		m = authorizeVerdict(api, kv, clk, p, slip)
 	case kindCapture, kindRelease:
 		m = holdVerdict(api, clk, p)
 	}
@@ -60,7 +61,7 @@ func statusAnswer(api stripeAPI, kv kvStore, clk clock, p eventPayload, hostMode
 	return b
 }
 
-func authorizeVerdict(api stripeAPI, kv kvStore, p eventPayload, slip bool) map[string]any {
+func authorizeVerdict(api stripeAPI, kv kvStore, clk clock, p eventPayload, slip bool) map[string]any {
 	id := p.AuthorizeRequestID
 	if id == "" {
 		return verdict(verdictPending, "invalid_request_id")
@@ -72,7 +73,7 @@ func authorizeVerdict(api stripeAPI, kv kvStore, p eventPayload, slip bool) map[
 	}
 	for _, rec := range list {
 		if rec.ID == id && rec.Ref != "" {
-			return recordVerdict(api, rec, p, slip)
+			return recordVerdict(api, clk, rec, p, slip)
 		}
 	}
 	if validPIRef(p.TransactionRef) {
@@ -107,12 +108,14 @@ func authorizeVerdict(api stripeAPI, kv kvStore, p eventPayload, slip bool) map[
 // recordVerdict judges the payment on record. A declined card leaves the
 // PaymentIntent open at Stripe, and a card on the reader could still pay it. So
 // it is "declined" only when the reader no longer collects it and Stripe, asked
-// once more, still shows no payment (ut-docs#8859). Nothing else puts it on a
-// reader again: the payment call does that once, and the till's next Pay is a
-// new request. It is not cancelled here: status only reads.
-func recordVerdict(api stripeAPI, rec attemptEntry, p eventPayload, slip bool) map[string]any {
+// again after a wait, still shows no payment (ut-docs#8859). It is not cancelled
+// here, status only reads, and the record stays open: should the till send the
+// same request again (two cards, the other one unknown), settleEarlier cancels
+// this payment before a new one is made.
+func recordVerdict(api stripeAPI, clk clock, rec attemptEntry, p eventPayload, slip bool) map[string]any {
 	i, reason := readPI(api, rec.Ref)
 	if reason == "" && i.Declined && readerGaveUp(api, rec.Reader, rec.Ref) {
+		clk.sleep(secondLook)
 		if i, reason = readPI(api, rec.Ref); reason == "" && i.Declined {
 			return verdict(verdictDeclined, "")
 		}
@@ -120,9 +123,11 @@ func recordVerdict(api stripeAPI, rec attemptEntry, p eventPayload, slip bool) m
 	return judgePayment(i, reason, rec.Ref, "", p, slip)
 }
 
-// readerGaveUp: the reader's last action was this payment and failed, or it has
-// another payment now, or it was stopped (action null). Every other answer is
-// no: it may still ask for a card.
+// readerGaveUp: the reader's last action was this payment and failed for a known
+// reason, or it has another payment now, or it was stopped (action null). Every
+// other answer is no: it may still ask for a card. connection_error is no too:
+// Stripe "might have processed" that payment (docs.stripe.com/terminal/payments/
+// collect-card-payment, server-driven, Payment timeout).
 func readerGaveUp(api stripeAPI, reader, ref string) bool {
 	if !validReaderID(reader) {
 		return false
@@ -141,6 +146,7 @@ func readerGaveUp(api stripeAPI, reader, ref string) bool {
 	var a struct {
 		Type    string `json:"type"`
 		Status  string `json:"status"`
+		Failure string `json:"failure_code"`
 		Process struct {
 			PI string `json:"payment_intent"`
 		} `json:"process_payment_intent"`
@@ -148,7 +154,7 @@ func readerGaveUp(api stripeAPI, reader, ref string) bool {
 	if json.Unmarshal(r.Action, &a) != nil || a.Type != "process_payment_intent" || a.Process.PI == "" {
 		return false
 	}
-	return a.Process.PI != ref || a.Status == "failed"
+	return a.Process.PI != ref || a.Status == "failed" && a.Failure != "" && a.Failure != "connection_error"
 }
 
 // paymentVerdict reads one PaymentIntent. requestID, when set, must be the one

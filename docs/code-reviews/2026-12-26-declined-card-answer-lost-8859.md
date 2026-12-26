@@ -1,6 +1,6 @@
 # Review record: a declined card whose answer was lost frees the sale (v1.16.5, ut-docs#8859)
 
-**Independent review: pending.**
+**Independent review: pending.** The first round, at 7001905, found that a reader which failed with `connection_error` counted as given up; fixed below.
 
 ## Why
 
@@ -11,17 +11,18 @@ In the Stripe test mode (2026-12-26, v1.16.4, till universal-till#3136 at 009e17
 `payment.stripe.status` answers `declined` for a payment on record when all of this is true:
 
 1. Stripe shows `requires_payment_method` with a `last_payment_error`.
-2. The reader on record no longer collects it: its last action is this payment and `failed`, or it has another payment, or its action is null.
-3. Stripe, asked once more, still shows the same.
+2. The reader on record no longer collects it: its last action is this payment and `failed` with a `failure_code` other than `connection_error`, or it has another payment, or its action is null.
+3. Stripe, asked again after 3 seconds, still shows the same.
 
 It still only reads. A payment found by search or by the till's reference has no reader on record and stays `pending`.
 
 ## Look at
 
-1. The till frees the sale on `declined`, and the next Pay is a new payment. Can the old one still be paid? Only a reader that still shows it could do that. The payment call puts it on a reader once, and the till does not send that request again after `declined`.
-2. The declined payment is not cancelled, because status only reads. It stays at Stripe as incomplete.
-3. `action: null` counts as given up. Stripe sets it when an action was cancelled. A missing `action`, another reader's id, another type of action or an unknown status do not count.
-4. Two more GETs, only for a declined card.
+1. The till frees the sale on `declined`, and the next Pay is a new payment. Can the old one still be paid? A reader that still shows it could, or Stripe itself when the reader lost its connection while the card was authorised. Both answer `pending`, and the wait covers a payment that finishes late.
+2. The till may send the same request again after `declined`: with two cards on one sale, when the other one is unknown, it keeps the request id. The record stays open, so `settleEarlier` cancels the old payment before it makes a new one (`TestPayAgainAfterDeclinedCancelsTheOldPaymentFirst`).
+3. The declined payment is not cancelled, because status only reads. Stripe says to cancel a failed PaymentIntent before a new one is created. Nothing found in the plugin or the till collects the old one; a later change could let the till send `.cancel` after this `declined`.
+4. `action: null` counts as given up. Stripe sets it when an action was cancelled. A missing `action`, another reader's id, another type of action or an unknown status do not count.
+5. Two more GETs and the wait, only for a declined card. The till waits 10 seconds for Pay again, but 4 seconds for the progress panel, which may then show nothing new.
 
 ## v0.46.0
 
