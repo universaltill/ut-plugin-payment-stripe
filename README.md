@@ -211,7 +211,12 @@ section A; not in till v0.45.0) can ask what became of a payment, a capture or a
 The plugin only reads: its own record, else the till's reference, else Stripe's search by
 `metadata[ut_request_id]`. It answers `approved` only for exactly the asked amount (a tip
 taken on the reader is in `tip_amount`), `cancelled`, `declined` (capture or release: the
-hold still stands), `not_found`, and `pending` for everything else. It works with the
+hold still stands), `not_found`, and `pending` for everything else. A payment whose card
+was declined is `declined` too (v1.16.5), once the reader no longer collects it (its action
+failed, it has another payment, or it was stopped) and Stripe still shows no payment 3
+seconds later. While the reader may still ask for a card, cannot be read, or failed with
+`connection_error` or without a reason, the answer stays `pending`. Stripe keeps the
+declined payment as incomplete; the same request sent again cancels it first. It works with the
 preview switch off. Tap to Pay keeps the cloud's own lookup. It answers `pending` when its
 record cannot be read, when the till sends no request id, and when two payments went
 through for one request (`paid_twice`: check the Dashboard and refund one).

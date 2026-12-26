@@ -1104,7 +1104,7 @@ type manifestFile struct {
 func TestManifestDeclaresTheSetupPanel(t *testing.T) {
 	var m manifestFile
 	readConnectManifest(t, &m)
-	if m.Version != "1.16.4" {
+	if m.Version != "1.16.5" {
 		t.Fatalf("version %s", m.Version)
 	}
 	if m.CanonicalType != "payment" {
