@@ -1,6 +1,6 @@
 # Review record: a declined card whose answer was lost frees the sale (v1.16.5, ut-docs#8859)
 
-**Independent review: the declined card is approved at c24f783. The part "Tills before 0.43.0" came after it: pending.** The first round, at 7001905, found that a reader which failed with `connection_error` counted as given up; fixed below.
+**Independent review: the declined card is approved at c24f783. The part "Tills before 0.43.0" was read at 2f22b8b without findings; after it only this record changed.** The first round, at 7001905, found that a reader which failed with `connection_error` counted as given up; fixed below.
 
 ## Why
 
@@ -29,6 +29,8 @@ It still only reads. A payment found by search or by the till's reference has no
 A side-by-side run of the published 1.16.4 and this version on released tills found that 1.16.4 does not start on tills 0.36.3 to 0.42.0: every card payment fails with `"payment_connect" is not exported`. The module has imported that function since v1.13.0, for the Connect Stripe panel, which is off and not in the release manifest. Those tills compare `min_pos_version` with a fixed "2.5.0", so they install the plugin anyway, and a higher minimum would not help them.
 
 The release build no longer imports it (`src/connect_noimport.go`); a dev build for a debug till still does. `TestReleaseBuildRunsOnTheOldestTill` reads the imports of the built module, red first.
+
+Run on 2026-12-26 on the real runtime of tills v0.36.3, v0.42.0, v0.43.0, v0.44.0 and v0.46.0, with a fake Stripe over TLS, preview off and on: paid with a refund, declined, Stripe down, unclear then Pay again, and Cancel while the payment runs. On v0.36.3 and v0.42.0 the published build does not start and this one works. On the other three both builds make the same calls and give the same answers.
 
 ## v0.46.0
 
