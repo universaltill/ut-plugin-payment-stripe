@@ -30,6 +30,12 @@ offline unit tests run in every `go test`).
    between the poll budget and the hard deadline, PaymentIntent `canceled`.
 8. `reader_state_ready_after`: the reader is idle again (`cancel_action` worked).
 
+`TestSimulatedCancelDuringPayAgain` (`src/simreader_cancel_live_test.go`, v1.16.6): a first
+payment waits on the reader, Pay again runs, and the cancel comes after each step of settling
+the first one. The simulated card is presented as soon as a payment reaches the reader. Both
+payments must end `canceled` with nothing received. A cancel sent before Pay again, no cancel,
+and a first payment that was paid are checked too.
+
 `TestSimulatedBadKeyIsInvalidKey`: a made-up `sk_test_` key makes
 `oneReaderState` report `invalid_secret_key`.
 

@@ -239,6 +239,10 @@ the payment comes from the running payment call or from `.status`.
   still running then never sends its payment to the reader, and stops it at the next look
   (about one second). A tap that already went through stays paid. After a try that ended
   for certain, the next Pay is a new try and is not affected.
+- Pay again first settles the payment the earlier try left open. A Cancel pressed in those
+  first seconds also stops the new try (v1.16.6). A cancel the till sends before Pay
+  again, for a payment it had already cancelled, is older than the new try and leaves it
+  alone.
 - It cancels the payment at Stripe only while it still waits for a card. An approved
   hold, a payment that went through, or one it cannot read is left alone.
 - **When the cancel cannot be written down and there is no usable key** (the till refuses

@@ -21,7 +21,7 @@ func cancelAt(t *testing.T, api stripeAPI, kv kvStore, now time.Time, p eventPay
 	if p.AuthorizeRequestID == "" {
 		p.AuthorizeRequestID = "att-1"
 	}
-	return answerMap(t, cancelAnswer(api, kv, p))
+	return answerMap(t, cancelAnswer(api, kv, p, time.Now()))
 }
 
 func TestCancelStopsTheReaderAndThePaymentOfThisRequest(t *testing.T) {
@@ -105,7 +105,7 @@ func TestTheRunningAuthorizeHonoursACancel(t *testing.T) {
 		c.api = hookStripe{f, func(method, path string) {
 			if method == "GET" && strings.HasPrefix(path, "/v1/payment_intents/") {
 				if polls++; polls == 3 {
-					_ = noteCancel(kv, "att-1", 0)
+					_ = noteCancel(kv, "att-1", 0, time.Now())
 				}
 			}
 		}}
