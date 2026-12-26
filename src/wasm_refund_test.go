@@ -219,6 +219,12 @@ func (h *wasmHost) refund(method, id string) (exit uint32, declineCode string) {
 		"amount": 500, "original_sale_id": "sale-1", "original_payments": []map[string]any{{"transaction_ref": "pi_A", "amount": 1250}}})
 }
 
+// closedEvent is a refund of 100 with a manager's decision about an older one.
+func closedEvent(id, decision string) map[string]any {
+	return map[string]any{"amount": 100, "original_sale_id": "sale-1", "original_payments": []map[string]any{{"transaction_ref": "pi_A", "amount": 1250}},
+		"closed_refunds": []map[string]string{{"refund_id": id, "decision": decision}}}
+}
+
 // send runs the module once with one event.
 func (h *wasmHost) send(id, typ string, payload map[string]any) (exit uint32, declineCode string) {
 	h.t.Helper()
@@ -275,9 +281,15 @@ func TestTheBuiltPluginKeepsAnUnknownRefundOpen(t *testing.T) {
 
 	h.stripe.script = []string{"lost"}
 	want("a new refund, lost answer", "stripe", "evt-6", 2, "outcome_unknown")
-	want("the till closed it and asks under a new id", "stripe", "evt-7", 0, "")
-	if h.stripe.refunded["pi_A"] != 1000 {
-		t.Errorf("paid %d of 1000", h.stripe.refunded["pi_A"])
+	want("the till closed it and asks under a new id", "stripe", "evt-7", 2, "refund_not_sent")
+	if _, c := h.send("evt-8", "payment.stripe.refund", closedEvent("evt-6", "not_refunded")); c != "refund_not_sent" {
+		t.Errorf("closed as not refunded: %q", c)
+	}
+	if _, c := h.send("evt-9", "payment.stripe.refund", closedEvent("evt-6", "refunded")); c != "" {
+		t.Errorf("closed as refunded: %q", c)
+	}
+	if h.stripe.refunded["pi_A"] != 1100 {
+		t.Errorf("paid %d of 1100", h.stripe.refunded["pi_A"])
 	}
 
 	posts := h.stripe.posts

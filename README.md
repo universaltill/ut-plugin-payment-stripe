@@ -95,7 +95,7 @@ the legs already refunded instead of refunding them again. Reversals ignore `ref
 refunds are tested against fakes of Stripe's documented behaviour, not a live
 account.
 
-### When Stripe gives no clear answer (v1.14.2)
+### When Stripe gives no clear answer (v1.14.2, step 3 changed in v1.16.2 to v1.16.4)
 
 A lost answer, a Stripe 5xx, a 409 or a 429 on a refund is declined as
 `outcome_unknown`: the money may be on its way back.
@@ -108,9 +108,57 @@ What to do (till v0.45.0):
 2. If that keeps failing, restart the till. A manager then checks the payment in the
    Stripe Dashboard and settles it under **Settings > Payments > Payments needing
    attention**.
-3. If the till then still needs the refund, start it again. When the first one did go
-   out with the same amount, the plugin reports that one and sends no second one;
-   otherwise it pays now.
+3. A new refund of the same sale is a separate refund. The plugin never answers it from
+   the first one. It asks Stripe about the first one and then:
+
+   | Stripe shows the first refund as | The new refund, whatever its amount |
+   |---|---|
+   | not made (or failed, canceled), and 10 minutes have passed since it was last tried | is sent, any amount, also without a decision |
+   | made or pending | is **not sent** (`refund_not_sent`) |
+   | unknown: Stripe cannot be asked, or it was tried less than 10 minutes ago | is **not sent** (`refund_not_sent`): try again later |
+
+   This also holds for a refund to **another card of the same sale**. Only a refund that
+   v1.16.1 or older left open does not count there: its record does not name the sale, and
+   it must not stop other sales. If one was left unknown before the update, look in the
+   Dashboard before you refund to another card.
+
+   Tap to Pay on iPhone: the till lets the plugin read only the card that is refunded. An
+   open refund on another card of the sale blocks until the next refund to that other card,
+   which asks for its total. An open refund of several cards is cleared the
+   same way, card by card, when it was never made.
+
+   **One sale paid by the card reader and by Tap to Pay** (v1.16.3): an open refund of
+   one of them also stops a refund of the other (`refund_not_sent`); before, both were
+   paid. What clears it:
+   - Stripe shows that it was not made, 10 minutes after it was last tried. The reader
+     side can see this when the shop's key belongs to the Stripe account that took the
+     tap payment. The Tap to Pay side cannot see it on till v0.45.1 and older.
+   - Or the next refund on **its own** method: refund the reader's card with the reader's
+     method, the tap card with Tap to Pay. When the first refund was never made, that one
+     goes through, and then the other method is free too.
+   - When it was made, only the table below helps.
+
+   **An older tap refund of several cards that was never made, till v0.45.1:** refund one
+   card at a time with Tap to Pay, 10 minutes or more after the **last try** of the older
+   one (trying the older one again starts the 10 minutes again). The first try
+   is refused (`refund_not_sent`) and clears that card; the refund to the **other** card
+   then goes through. With more cards, each one but the last is refused once. After that
+   the refused card can be refunded again, and the reader works too. Trying the same card
+   twice does not help. If a reader refund of the same sale is also open and was never
+   made, more tries are refused: refund the reader's card once, then the tap cards one by
+   one, then the reader's card again.
+
+   **Do not pay cash on top.** `refund_not_sent` here means that the customer may already
+   have the money of the first refund. Look at the payment in the Stripe Dashboard.
+
+**A payment stays blocked** while the first refund was made and the till has not said that it
+counted it. What unblocks it:
+
+| Till | How |
+|---|---|
+| v0.45.1 and older | Not on the till: it does not tell the plugin what a manager decided or what it has booked. Refund the rest in the Stripe Dashboard. |
+| a till that sends `closed_refunds` (universal-till PR 3139 and its follow-up, in no release on 2026-12-25) | The manager chooses **Refunded** for the first one. **Not refunded** is checked with Stripe on every refund. It does not unblock a refund that Stripe shows as made, unless the next row applies. |
+| a till that sends `original_payments[].refunded_amount` (same) | Once the till has booked exactly what Stripe shows as refunded on that payment, also without a decision, and from v1.16.4 also after **Not refunded** when nothing is pending there. When Stripe shows more, it stays blocked. Tap to Pay sees only the total, not whether a refund is pending. |
 
 Rules:
 
@@ -129,8 +177,8 @@ Rules:
   update and is more than 3 days old, check the Dashboard before you repeat it.
 - Tap to Pay on iPhone goes through the cloud, which gives a total and no list. If that
   total cannot be read, the plugin sends nothing (`refund_not_sent`): try again later.
-  Only a refund sent by v1.14.2 or older without that total cannot be settled by step 3:
-  the new one is sent, so check the Dashboard first.
+  A refund left open without such a total (v1.14.2 or older) blocks a new one while the
+  payment shows any refunded money that the till has not booked.
 
 ### Pay again after an unknown payment (v1.14.2)
 

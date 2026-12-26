@@ -26,7 +26,7 @@ func stripeTooLarge(code string) bool {
 // (ut-docs#6598). When t says an earlier try may have gone through, Stripe's
 // list is read before anything is sent (refundopen.go).
 func refundOne(api stripeAPI, pi string, amount int64, idem string, t refundTry) (refID string, done, tooLarge bool, reason string) {
-	if t.mustLook() || len(t.others) > 0 {
+	if t.mustLook() || t.blocked || len(t.others) > 0 {
 		r, found, reason := findRefund(api, pi, amount, idem, t)
 		if found {
 			reason = refundVerdict(r.Status)
@@ -82,7 +82,16 @@ func legacyRefundKey(eventID, pi string) string {
 // It never guesses a charge: no reference means unknown_original_payment.
 // With a per-leg refund_amount (ut-docs#6603) it hands over to refundLegs.
 func refundSale(api stripeAPI, kv kvStore, links linkStore, p eventPayload) (refID, decline string) {
-	return refundBook{kv: kv, blobs: links.blobs}.run(newOpenRefund(p), func(t refundTry) (string, string) {
+	rec := newOpenRefund(p)
+	if len(rec.PIs) == 0 { // the till names none: the sale's link does
+		rec.PIs = refundRefs(kv, links, p, "sale_pi:")
+	}
+	return refundBook{kv: kv, blobs: links.blobs}.run(rec, func(t refundTry) (string, string) {
+		if p.Reversal && p.AuthorizeRequestID != "" {
+			t.reversal = "reversal:" + p.AuthorizeRequestID
+		}
+		// Before any part of a split refund is sent.
+		t.blocked = settleOlder(api, p, refundRefs(kv, links, p, "sale_pi:"), &t)
 		if perLegMode(p) {
 			return refundLegs(api, p, t)
 		}

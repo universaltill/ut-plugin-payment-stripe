@@ -1,7 +1,7 @@
 {
   "id": "com.universaltill.payment-stripe",
   "name": "Stripe Card Payments",
-  "version": "1.16.1",
+  "version": "1.16.4",
   "description": "Take card payments through Stripe. Authorization runs BEFORE the sale completes: the till asks Stripe to charge the amount and only finishes the sale if Stripe approves. Set your Stripe SECRET key (sk_...) in the settings. For card-present payments, add your Stripe reader on the till's Card readers page (Settings -> Payments -> Card readers, Universal Till 0.36.3 or later) — the till drives the reader (Reader S700 / WisePOS E, or a test simulated reader). With no reader the payment is declined (no_reader_chosen) and nothing is charged; the built-in Stripe test card runs only when the setting stripe_test_card_without_reader is on and the key is an sk_test_/rk_test_ key. When the shop connected through the Stripe App, the till passes a short-lived access token per call (never stored or logged) and a reader in the wrong mode (test/live) is refused. Card refunds are wired too: refunding a Stripe sale on the till refunds the original charge automatically.",
   "author": "Universal Till",
   "website": "https://universaltill.com",

@@ -541,55 +541,15 @@ func TestFirstRefundLooksUpOnlyNearTheUpgrade(t *testing.T) {
 
 // ---- a new id while an older refund is still open ----
 
-// The till closed the unknown refund (a restart, or a manager), recorded
-// nothing, and asks again under a new id.
-func TestANewRefundFirstSettlesTheOpenOne(t *testing.T) {
-	for _, c := range []struct {
-		name, lost     string
-		second         int64
-		wantPaid       int64
-		thenAgain      int64
-		wantPaidAtLast int64
-	}{
-		{"it was made: that is this refund", "lost", 500, 500, 500, 1000},
-		{"it was not made: pay now", "drop", 500, 500, 500, 1000},
-		{"another amount: not the same refund", "lost", 300, 800, 300, 1100},
-	} {
-		api := newLedger(map[string]int64{"pi_A": 1250})
-		kv, links := memKV{}, linkStore{blobs: newFakeBlobs()}
-		api.script = []string{c.lost}
-		refundSale(api, kv, links, partialRefund("evt-1"))
-		ask := func(id string, amount int64) {
-			t.Helper()
-			p := partialRefund(id)
-			p.Amount = amount
-			if _, reason := refundSale(api, kv, links, p); reason != "" {
-				t.Errorf("%s: %s: %q", c.name, id, reason)
-			}
-		}
-		ask("evt-2", c.second)
-		if api.refunded["pi_A"] != c.wantPaid {
-			t.Errorf("%s: paid %d, want %d", c.name, api.refunded["pi_A"], c.wantPaid)
-		}
-		ask("evt-2", c.second) // its answer was lost on the way to the till
-		if api.refunded["pi_A"] != c.wantPaid {
-			t.Errorf("%s, asked twice: paid %d, want %d", c.name, api.refunded["pi_A"], c.wantPaid)
-		}
-		ask("evt-3", c.thenAgain) // a real second refund is paid
-		if api.refunded["pi_A"] != c.wantPaidAtLast {
-			t.Errorf("%s, one more: paid %d, want %d", c.name, api.refunded["pi_A"], c.wantPaidAtLast)
-		}
-	}
-}
-
-func TestANewRefundFirstSettlesTheOneFromV1141(t *testing.T) {
+// More in refund_closed_test.go.
+func TestANewRefundWaitsForTheOneFromV1141(t *testing.T) {
 	at(t, 1_800_000_000)
 	api, kv, blobs := newLedger(map[string]int64{"pi_A": 1250}), memKV{}, newFakeBlobs()
 	api.script = []string{"lost"}
 	refundSale(api, kv, linkStore{blobs: blobs}, partialRefund("evt-1"))
 	clear(blobs.m)
 	kv["refunds_open"] = `["evt-1"]`
-	if _, reason := refundSale(api, kv, linkStore{blobs: blobs}, partialRefund("evt-2")); reason != "" || api.refunded["pi_A"] != 500 {
+	if _, reason := refundSale(api, kv, linkStore{blobs: blobs}, partialRefund("evt-2")); reason != "refund_not_sent" || api.refunded["pi_A"] != 500 {
 		t.Fatalf("%q, paid %d", reason, api.refunded["pi_A"])
 	}
 }
@@ -617,13 +577,13 @@ func TestANewRefundWaitsWhileTheOpenOneCannotBeSettled(t *testing.T) {
 		t.Errorf("records not readable: %q", reason)
 	}
 	blobs.denyList = false
-	if _, reason := refundSale(api, kv, links, partialRefund("evt-4")); reason != "" || api.refunded["pi_A"] != 500 {
-		t.Errorf("at last: %q, paid %d", reason, api.refunded["pi_A"])
+	if _, reason := refundSale(api, kv, links, partialRefund("evt-4")); reason != "refund_not_sent" || api.refunded["pi_A"] != 500 {
+		t.Errorf("readable, and it was made: %q, paid %d", reason, api.refunded["pi_A"])
 	}
 }
 
-// Two parts of one split refund, paid back later one by one.
-func TestEachPartOfAnOpenRefundIsUsedOnce(t *testing.T) {
+// A split refund that got through in both parts, but not the last answer.
+func TestAnOpenSplitRefundIsNotPaidAgain(t *testing.T) {
 	api := newLedger(map[string]int64{"pi_A": 1250, "pi_B": 1250})
 	kv, links := memKV{}, linkStore{blobs: newFakeBlobs()}
 	p := refundShapes()["split"]
@@ -634,32 +594,8 @@ func TestEachPartOfAnOpenRefundIsUsedOnce(t *testing.T) {
 	}
 	paid := api.refunded["pi_A"] + api.refunded["pi_B"]
 	p.EventID = "evt-2"
-	if _, reason := refundSale(api, kv, links, p); reason != "" || api.refunded["pi_A"]+api.refunded["pi_B"] != paid {
+	if _, reason := refundSale(api, kv, links, p); reason != "refund_not_sent" || api.refunded["pi_A"]+api.refunded["pi_B"] != paid {
 		t.Fatalf("%q, paid %v", reason, api.refunded)
-	}
-}
-
-func TestANewBrokerRefundFirstSettlesTheOpenOne(t *testing.T) {
-	for name, c := range map[string]struct {
-		script   string
-		wantPaid int64
-	}{
-		"it was made":     {"offline, done", 500},
-		"it was not made": {"offline", 500},
-	} {
-		id := "evt-1"
-		b := &cloudBroker{made: map[string]bool{}, script: []string{c.script}, key: func() string { return id }}
-		book := newBook()
-		tapRefund(b, book, partialRefund(id))
-		for _, id = range []string{"evt-2", "evt-2"} {
-			if _, reason := tapRefund(b, book, partialRefund(id)); reason != "" || b.paid != c.wantPaid {
-				t.Errorf("%s: %q, paid %d", name, reason, b.paid)
-			}
-		}
-		id = "evt-3"
-		if _, reason := tapRefund(b, book, partialRefund(id)); reason != "" || b.paid != c.wantPaid+500 {
-			t.Errorf("%s, a real second refund: %q, paid %d", name, reason, b.paid)
-		}
 	}
 }
 
@@ -804,7 +740,7 @@ func (a answerAPI) call(m, p, f, k string) ([]byte, int, bool) {
 }
 
 // An older open refund that never was made is forgotten later, not at once: it
-// may still be on its way.
+// may still be on its way, and until then no other is sent.
 func TestAnOpenRefundThatWasNeverMadeIsForgottenLater(t *testing.T) {
 	for _, broker := range []bool{false, true} {
 		at(t, 1_800_000_000)
@@ -825,7 +761,7 @@ func TestAnOpenRefundThatWasNeverMadeIsForgottenLater(t *testing.T) {
 		ask()
 		at(t, 1_800_000_000+5*60)
 		id = "evt-2"
-		if reason := ask(); reason != "" {
+		if reason := ask(); reason != "refund_not_sent" {
 			t.Fatal(reason)
 		}
 		if open, _ := book.isOpen("evt-1"); !open {
@@ -836,7 +772,7 @@ func TestAnOpenRefundThatWasNeverMadeIsForgottenLater(t *testing.T) {
 		if reason := ask(); reason != "" {
 			t.Fatal(reason)
 		}
-		if open, _ := book.isOpen("evt-1"); open != broker { // the broker's one is only marked
+		if open, _ := book.isOpen("evt-1"); open {
 			t.Errorf("broker %v: open %v after 20 minutes", broker, open)
 		}
 	}
@@ -866,33 +802,6 @@ func TestAnOpenRefundThatFailedIsNotTheNewOne(t *testing.T) {
 	}
 }
 
-func TestABrokerRefundIsOnlyTakenForTheSameOne(t *testing.T) {
-	id := "evt-1"
-	b := &cloudBroker{made: map[string]bool{}, script: []string{"offline"}, key: func() string { return id }}
-	book := newBook()
-	ask := func(next string, amount int64) {
-		t.Helper()
-		id = next
-		p := partialRefund(id)
-		p.Amount = amount
-		if _, reason := tapRefund(b, book, p); reason != "" && id != "evt-1" && id != "evt-4" {
-			t.Fatalf("%s: %q", id, reason)
-		}
-	}
-	ask("evt-1", 300) // never made
-	ask("evt-2", 300)
-	ask("evt-3", 300) // evt-2's money is not evt-1's
-	if b.paid != 600 {
-		t.Fatalf("paid %d of 600", b.paid)
-	}
-	b.script = []string{"offline, done"}
-	ask("evt-4", 300)
-	ask("evt-5", 200) // another amount
-	if b.paid != 1100 {
-		t.Fatalf("paid %d of 1100", b.paid)
-	}
-}
-
 // Without an id there is no mark either: an unmarked refund is not this one.
 func TestARefundWithoutAnIDDoesNotTakeAnUnmarkedOne(t *testing.T) {
 	api := newLedger(map[string]int64{"pi_A": 1250})
@@ -902,20 +811,22 @@ func TestARefundWithoutAnIDDoesNotTakeAnUnmarkedOne(t *testing.T) {
 	}
 }
 
-// The older refund was counted as this one, and the till was stopped before it
-// heard so: the retry answers the same and sends nothing.
-func TestARetryAfterTakingTheOpenBrokerRefundSendsNothing(t *testing.T) {
+// v1.14.2 to v1.16.1 counted the older refund as this one, and the till was
+// stopped before it heard so: this id may have been approved.
+func TestARetryAfterAnOlderVersionCountedTheOpenBrokerRefund(t *testing.T) {
 	id := "evt-1"
 	b := &cloudBroker{made: map[string]bool{}, script: []string{"offline, done"}, key: func() string { return id }}
-	blobs := newFakeBlobs()
-	book := refundBook{kv: memKV{}, blobs: blobs}
+	book := newBook()
 	tapRefund(b, book, partialRefund(id))
+	o, _, _ := book.find("evt-1")
+	o.Taken = map[string]string{"*": "evt-2"}
+	book.write(o)
 	id = "evt-2"
+	book.write(openRefund{ID: id, Broker: true, PIs: []string{"pi_A"}})
 	for range 2 {
-		if _, reason := tapRefund(b, book, partialRefund(id)); reason != "" || b.paid != 500 {
+		if _, reason := tapRefund(b, book, partialRefund(id)); reason != "outcome_unknown" || b.paid != 500 {
 			t.Fatalf("%q, paid %d", reason, b.paid)
 		}
-		book.write(openRefund{ID: id, Broker: true, Sent: true, PIs: []string{"pi_A"}}) // killed before it was closed
 	}
 }
 
@@ -939,8 +850,8 @@ func TestABrokerRefundWaitsWhileTheOpenOneCannotBeSettled(t *testing.T) {
 	}
 	b.noStatus = false
 	book.begin(openRefund{ID: id, Broker: true, PIs: []string{"pi_A"}})
-	if _, reason := tapRefund(b, book, partialRefund(id)); reason != "" || b.paid != 500 {
-		t.Errorf("total readable again: %q, paid %d", reason, b.paid)
+	if _, reason := tapRefund(b, book, partialRefund(id)); reason != "refund_not_sent" || b.paid != 500 {
+		t.Errorf("total readable again, and it was made: %q, paid %d", reason, b.paid)
 	}
 }
 
@@ -960,7 +871,7 @@ func TestABrokerRefundIsNotSentWithoutTheTotal(t *testing.T) {
 		t.Errorf("readable, answer lost: %q, paid %d", reason, b.paid)
 	}
 	id = "evt-3"
-	if _, reason := tapRefund(b, book, partialRefund(id)); reason != "" || b.paid != 500 {
+	if _, reason := tapRefund(b, book, partialRefund(id)); reason != "refund_not_sent" || b.paid != 500 {
 		t.Errorf("new id: %q, paid %d", reason, b.paid)
 	}
 }
@@ -995,12 +906,14 @@ func TestADamagedRecordDoesNotBlockTheShop(t *testing.T) {
 		t.Errorf("another payment: %q, paid %d", reason, api.refunded["pi_B"])
 	}
 	for range 2 {
-		if _, reason := refundSale(api, kv, links, partialRefund("evt-3")); reason != "" || api.refunded["pi_A"] != 500 {
+		if _, reason := refundSale(api, kv, links, partialRefund("evt-3")); reason != "refund_not_sent" || api.refunded["pi_A"] != 500 {
 			t.Errorf("the same payment: %q, paid %d", reason, api.refunded["pi_A"])
 		}
 	}
-	if _, reason := refundSale(api, kv, links, partialRefund("evt-4")); reason != "" || api.refunded["pi_A"] != 1000 {
-		t.Errorf("a real second refund: %q, paid %d", reason, api.refunded["pi_A"])
+	p := partialRefund("evt-4")
+	p.ClosedRefunds = closedRefunds{{RefundID: "evt-1", Decision: "refunded"}}
+	if _, reason := refundSale(api, kv, links, p); reason != "" || api.refunded["pi_A"] != 1000 {
+		t.Errorf("the manager says it is done: %q, paid %d", reason, api.refunded["pi_A"])
 	}
 	id := "evt-5"
 	blobs.m[openBlobName("evt-x")] = []byte("{broken")
