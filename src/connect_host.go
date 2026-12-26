@@ -2,7 +2,7 @@
 
 package main
 
-// Host seam of the Connect Stripe panel: payment_connect (core's broker, the
+// Host seam of the Connect Stripe panel: payment_connect (connect_import.go; core's broker, the
 // ops start/status/confirm/cancel/disconnect) and secret_set. Same buffer ABI
 // as payment_provider_call: min(len, cap) bytes written, the full length
 // returned, negative = host code.
@@ -12,9 +12,6 @@ import (
 	"runtime"
 	"time"
 )
-
-//go:wasmimport ut payment_connect
-func paymentConnect(pPtr, pLen, oPtr, oLen, rPtr, rLen, dstPtr, dstCap uint32) int32
 
 //go:wasmimport ut secret_set
 func secretSet(kPtr, kLen, vPtr, vLen uint32) int32

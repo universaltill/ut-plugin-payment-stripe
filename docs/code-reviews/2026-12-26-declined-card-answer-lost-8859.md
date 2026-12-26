@@ -1,6 +1,6 @@
 # Review record: a declined card whose answer was lost frees the sale (v1.16.5, ut-docs#8859)
 
-**Independent review: code approved at 8015884; after it only this record changed.** The first round, at 7001905, found that a reader which failed with `connection_error` counted as given up; fixed below.
+**Independent review: the declined card is approved at c24f783. The part "Tills before 0.43.0" came after it: pending.** The first round, at 7001905, found that a reader which failed with `connection_error` counted as given up; fixed below.
 
 ## Why
 
@@ -23,6 +23,12 @@ It still only reads. A payment found by search or by the till's reference has no
 3. The declined payment is not cancelled, because status only reads. Stripe says to cancel a failed PaymentIntent before a new one is created. Nothing found in the plugin or the till collects the old one; a later change could let the till send `.cancel` after this `declined`.
 4. `action: null` counts as given up. Stripe sets it when an action was cancelled. A missing `action`, another reader's id, another type of action or an unknown status do not count.
 5. Two more GETs and the wait, only for a declined card. The till waits 10 seconds for Pay again, but 4 seconds for the progress panel, which may then show nothing new.
+
+## Tills before 0.43.0
+
+A side-by-side run of the published 1.16.4 and this version on released tills found that 1.16.4 does not start on tills 0.36.3 to 0.42.0: every card payment fails with `"payment_connect" is not exported`. The module has imported that function since v1.13.0, for the Connect Stripe panel, which is off and not in the release manifest. Those tills compare `min_pos_version` with a fixed "2.5.0", so they install the plugin anyway, and a higher minimum would not help them.
+
+The release build no longer imports it (`src/connect_noimport.go`); a dev build for a debug till still does. `TestReleaseBuildRunsOnTheOldestTill` reads the imports of the built module, red first.
 
 ## v0.46.0
 
