@@ -23,6 +23,8 @@ entries=(manifest.json README.md bin)
 # locales/ carries the settings labels/help (and any entry-label keys): without it
 # in the bundle the till renders raw keys (the ut-plugin-tax-de 0.5.4 incident).
 [ -d locales ] && entries+=(locales)
+# The logo the till shows on this payment button (icon_path in manifest.json).
+entries+=(assets)
 # COPYFILE_DISABLE stops macOS tar shipping AppleDouble ._* junk (the
 # marketplace bundle-hygiene gate rejects it).
 COPYFILE_DISABLE=1 tar -czf "$OUT" "${entries[@]}"
