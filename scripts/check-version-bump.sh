@@ -54,6 +54,7 @@ SHIPPED_PATTERNS=(
     'LICENSE'
     'src/*'
     'locales/*'
+    'assets/*'
     'go.mod'
     'go.sum'
     'scripts/build.sh'
